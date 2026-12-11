@@ -2,6 +2,7 @@
     "version": "2.0",
     "logging": {
         "logLevel": {
+            "Host.Results": "None",
             "AzureCognitiveSearch.PowerSkills.Video.VideoIndexer.VideoIndexerClient": "Information"
         }
     }}

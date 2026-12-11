@@ -26,6 +26,8 @@ namespace AzureCognitiveSearch.PowerSkills.Tests.HelloWorldTests
         [TestMethod]
         [DataRow("")]
         [DataRow("{ not json")]
+        [DataRow("{\"values\":[null]}")]
+        [DataRow("{\"values\":[{\"recordId\":\"1\",\"data\":{\"name\":\"World\"}},null]}")]
         public async Task InvalidRequestBodyReturnsBadRequest(string body)
         {
             var result = await Skill.RunHelloWorld(Helpers.CreateRequest(body));

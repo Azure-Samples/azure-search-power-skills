@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Azure.Core;
+using Microsoft.AspNetCore.WebUtilities;
 
 namespace AzureCognitiveSearch.PowerSkills.Video.VideoIndexer
 {
@@ -16,6 +17,7 @@ namespace AzureCognitiveSearch.PowerSkills.Video.VideoIndexer
     {
         public const string ArmApiVersion = "2025-04-01";
         public const string VideoIndexerEndpoint = "https://api.videoindexer.ai";
+        public bool HasCallback => callbackUrl != null;
         private const string ArmEndpoint = "https://management.azure.com";
         private static readonly string[] ArmScopes = ["https://management.azure.com/.default"];
 
@@ -43,7 +45,7 @@ namespace AzureCognitiveSearch.PowerSkills.Video.VideoIndexer
 
         public static bool IsValidVideoId(string? videoId) => videoId != null && VideoIdPattern().IsMatch(videoId);
 
-        public async Task<string> UploadVideoAsync(Uri videoUrl, string videoName, string externalId, CancellationToken cancellationToken)
+        public async Task<string> UploadVideoAsync(Uri videoUrl, string videoName, string externalId, string? callbackToken, CancellationToken cancellationToken)
         {
             var (location, accountId, token) = await GetAccessAsync(cancellationToken);
             var query = new List<string>
@@ -55,7 +57,12 @@ namespace AzureCognitiveSearch.PowerSkills.Video.VideoIndexer
             };
             if (callbackUrl != null)
             {
-                query.Add($"callbackUrl={Uri.EscapeDataString(callbackUrl)}");
+                if (!VideoSubmissionToken.TryHash(callbackToken, out _))
+                {
+                    throw new ArgumentException("A valid per-upload callback token is required when callbacks are enabled.", nameof(callbackToken));
+                }
+                var signedCallbackUrl = QueryHelpers.AddQueryString(callbackUrl, VideoSubmissionToken.QueryParameterName, callbackToken!);
+                query.Add($"callbackUrl={Uri.EscapeDataString(signedCallbackUrl)}");
             }
 
             using var request = new HttpRequestMessage(HttpMethod.Post,

@@ -34,13 +34,15 @@ The function app is secretless:
 2. Video Indexer downloads and indexes the video asynchronously, then calls `video-indexer-callback`.
 3. The callback reads the video index from Video Indexer, simplifies it, and writes `<videoId>.json` to the container set by `INSIGHTS_CONTAINER_URL`.
 
-The callback endpoint is anonymous, so no function key is stored in Video Indexer or in app settings. It uses the request only as a notification: it validates the video ID, then reads the state, name, and original path from your own Video Indexer account. A caller can't inject content, and at most can cause an existing video's insights to be rewritten.
+The callback route is anonymous to Azure Functions so Video Indexer can call it, but each upload has a unique, unguessable callback token. The function stores only a hash of the token and the submitted source URL in a dedicated state container before uploading. The callback must present that token; the function checks that the video ID matches the recorded submission (or, if the callback arrives before the upload response, verifies the Video Indexer index's external ID against the recorded source) before writing insights. Callback tokens are bearer credentials: don't log callback URLs or tokens.
+
+The worker redacts callback tokens from its request and HTTP dependency telemetry. The sample disables host request telemetry (`Host.Results`) because the worker initializer doesn't control host telemetry; this also disables function execution records in Application Insights and the Function Monitor. Protect access to Video Indexer callback URLs and configure any proxies, gateways, diagnostic logs, and other telemetry to avoid recording query strings. Don't enable verbose request logging.
 
 ## Requirements
 
 - .NET 10 and Azure Functions v4 isolated worker. See the [Hello World requirements](../../Template/HelloWorld/README.md#requirements) for tooling and local setup.
 - An [ARM-based Azure AI Video Indexer account](https://learn.microsoft.com/azure/azure-video-indexer/create-account-portal).
-- A storage account with a container for videos and a container for insights. The containers can be in the same account.
+- A storage account with separate containers for videos, insights, and callback state. They can be in the same account. Keep callback state separate from the insights container so submission records aren't indexed as documents.
 - Permission to assign Azure roles on the Video Indexer account and the storage account.
 
 ## Settings
@@ -52,6 +54,7 @@ Set these function app settings. For local development, set them under `Values` 
 | `VIDEO_INDEXER_RESOURCE_ID` | Azure resource ID of the Video Indexer account, for example `/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.VideoIndexer/accounts/<name>`. The function reads the account ID and location from it. |
 | `VIDEO_CONTAINER_URL` | URL of the blob container that holds the videos, for example `https://<account>.blob.core.windows.net/videos`. The skill only signs URLs for blobs in this container. |
 | `INSIGHTS_CONTAINER_URL` | URL of the blob container for the simplified insights, for example `https://<account>.blob.core.windows.net/video-insights`. |
+| `VIDEO_INDEXER_CALLBACK_STATE_CONTAINER_URL` | URL of a dedicated blob container for per-upload callback registrations, for example `https://<account>.blob.core.windows.net/video-callback-state`. It must be different from the insights container. Registrations expire after 14 days; configure a storage lifecycle rule to delete old blobs (for example, after 30 days). |
 | `VIDEO_INDEXER_CALLBACK_URL` | Optional. Defaults to `https://<WEBSITE_HOSTNAME>/api/video-indexer-callback` in Azure. When it's empty locally, videos are indexed but no callback is sent. |
 
 ## Deployment
@@ -67,12 +70,14 @@ Set these function app settings. For local development, set them under `Values` 
    | **Storage Blob Delegator** | Storage account that holds the videos | Get a user delegation key to sign read URLs. |
    | **Storage Blob Data Reader** | Video container | A user delegation SAS can't grant more access than its signer has. |
    | **Storage Blob Data Contributor** | Insights container | Write the simplified insights. |
+   | **Storage Blob Data Contributor** | Callback state container | Store and read per-upload callback registrations. |
 
    ```bash
    az role assignment create --assignee <function-app-principal-id> --role "Contributor" --scope <video-indexer-resource-id>
    az role assignment create --assignee <function-app-principal-id> --role "Storage Blob Delegator" --scope <storage-account-resource-id>
    az role assignment create --assignee <function-app-principal-id> --role "Storage Blob Data Reader" --scope <storage-account-resource-id>/blobServices/default/containers/<video-container>
    az role assignment create --assignee <function-app-principal-id> --role "Storage Blob Data Contributor" --scope <storage-account-resource-id>/blobServices/default/containers/<insights-container>
+   az role assignment create --assignee <function-app-principal-id> --role "Storage Blob Data Contributor" --scope <storage-account-resource-id>/blobServices/default/containers/<callback-state-container>
    ```
 
 3. Configure the [app settings](#settings), then publish the code from this directory. Use the `functionAppName` deployment output:

@@ -49,7 +49,22 @@ namespace AzureCognitiveSearch.PowerSkills.Video.VideoIndexer
                 {
                     var readUrl = await blobStore.CreateReadUrlAsync(videoUrl, req.HttpContext.RequestAborted);
                     // The original path is stored as the external ID so the callback can link insights back to the source blob.
-                    var videoId = await videoIndexer.UploadVideoAsync(readUrl, videoName, videoUrl, req.HttpContext.RequestAborted);
+                    var callbackToken = videoIndexer.HasCallback ? VideoSubmissionToken.Create() : null;
+                    string? tokenHash = null;
+                    if (callbackToken is not null && !VideoSubmissionToken.TryHash(callbackToken, out tokenHash))
+                    {
+                        throw new InvalidOperationException("Couldn't create a valid Video Indexer callback token.");
+                    }
+                    if (tokenHash is not null)
+                    {
+                        await blobStore.RegisterVideoSubmissionAsync(tokenHash, videoUrl, req.HttpContext.RequestAborted);
+                    }
+
+                    var videoId = await videoIndexer.UploadVideoAsync(readUrl, videoName, videoUrl, callbackToken, req.HttpContext.RequestAborted);
+                    if (tokenHash is not null)
+                    {
+                        await blobStore.AssociateVideoIdAsync(tokenHash, videoId, req.HttpContext.RequestAborted);
+                    }
                     logger.LogInformation("Submitted video for indexing. Video Indexer ID: {VideoId}", videoId);
                     output.Data["videoId"] = videoId;
                 }

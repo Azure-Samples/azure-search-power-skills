@@ -1,8 +1,54 @@
 // Copyright (c) Microsoft. All rights reserved.
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 
+using System.Security.Cryptography;
+using System.Text;
+
 namespace AzureCognitiveSearch.PowerSkills.Video.VideoIndexer
 {
+    public sealed record VideoSubmission(string SourceVideoUrl, string? VideoId, DateTimeOffset CreatedOn);
+
+    public static class VideoSubmissionToken
+    {
+        public const string QueryParameterName = "callbackToken";
+
+        public static string Create()
+            => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
+                .TrimEnd('=')
+                .Replace('+', '-')
+                .Replace('/', '_');
+
+        public static bool TryHash(string? token, out string hash)
+        {
+            hash = string.Empty;
+            if (token is not { Length: 43 }
+                || token.Any(character => !char.IsAsciiLetterOrDigit(character) && character != '-' && character != '_'))
+            {
+                return false;
+            }
+
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromBase64String(token.Replace('-', '+').Replace('_', '/') + "=");
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+            if (bytes.Length != 32
+                || !string.Equals(
+                    Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_'),
+                    token,
+                    StringComparison.Ordinal))
+            {
+                return false;
+            }
+            hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            return true;
+        }
+    }
+
     // Subset of the Video Indexer "Get Video Index" response that this skill reads.
     public record VideoIndex(string? Id, string? Name, string? State, SummarizedInsights? SummarizedInsights, VideoIndexVideo[]? Videos);
 

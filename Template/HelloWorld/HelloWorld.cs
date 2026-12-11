@@ -29,8 +29,9 @@ namespace AzureCognitiveSearch.PowerSkills.Template.HelloWorld
             {
                 requestRecords = null;
             }
-            if (requestRecords == null)
+            if (requestRecords == null || requestRecords.Any(record => record == null))
             {
+                logger.LogWarning("Invalid request record array.");
                 return new BadRequestObjectResult($"{SkillName} - Invalid request record array.");
             }
 

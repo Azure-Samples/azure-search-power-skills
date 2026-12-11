@@ -7,6 +7,7 @@ using System.Net;
 using AzureCognitiveSearch.PowerSkills.Video.VideoIndexer;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.ApplicationInsights.DataContracts;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json.Linq;
@@ -64,7 +65,13 @@ namespace AzureCognitiveSearch.PowerSkills.Tests.VideoTests
             var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(upload.RequestUri.Query);
             Assert.AreEqual(VideoUrl, query["externalId"].ToString());
             Assert.AreEqual(FakeBlobStore.SignedUrl, query["videoUrl"].ToString());
-            Assert.AreEqual(CallbackUrl, query["callbackUrl"].ToString());
+            var callbackUri = new Uri(query["callbackUrl"].ToString());
+            Assert.AreEqual(CallbackUrl, $"{callbackUri.Scheme}://{callbackUri.Authority}{callbackUri.AbsolutePath}");
+            var callbackQuery = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(callbackUri.Query);
+            Assert.IsTrue(VideoSubmissionToken.TryHash(callbackQuery[VideoSubmissionToken.QueryParameterName], out var tokenHash));
+            Assert.IsTrue(blobStore.Submissions.TryGetValue(tokenHash, out var submission));
+            Assert.AreEqual(VideoUrl, submission!.SourceVideoUrl);
+            Assert.AreEqual("abc123", submission.VideoId);
             Assert.AreEqual("Private", query["privacy"].ToString());
             Assert.IsFalse(query.ContainsKey("accessToken"));
         }
@@ -97,6 +104,37 @@ namespace AzureCognitiveSearch.PowerSkills.Tests.VideoTests
         }
 
         [TestMethod]
+        public void CallbackTokenIsRemovedFromRequestTelemetry()
+        {
+            var telemetry = new RequestTelemetry
+            {
+                Url = new Uri($"https://app.azurewebsites.net/api/video-indexer-callback?id=abc123&{VideoSubmissionToken.QueryParameterName}=secret&state=Processed")
+            };
+
+            new CallbackTokenTelemetryInitializer().Initialize(telemetry);
+
+            Assert.AreEqual(
+                "https://app.azurewebsites.net/api/video-indexer-callback?id=abc123&state=Processed",
+                telemetry.Url!.AbsoluteUri);
+        }
+
+        [TestMethod]
+        public void CallbackTokenIsRemovedFromVideoIndexerDependencyTelemetry()
+        {
+            var callbackUrl = $"https://app.azurewebsites.net/api/video-indexer-callback?{VideoSubmissionToken.QueryParameterName}=secret";
+            var dependency = new DependencyTelemetry
+            {
+                Type = "Http",
+                Data = $"https://api.videoindexer.ai/eastus/Accounts/account/Videos?callbackUrl={Uri.EscapeDataString(callbackUrl)}"
+            };
+
+            new CallbackTokenTelemetryInitializer().Initialize(dependency);
+
+            Assert.IsFalse(dependency.Data!.Contains("secret", StringComparison.Ordinal));
+            Assert.IsFalse(dependency.Data.Contains(VideoSubmissionToken.QueryParameterName, StringComparison.OrdinalIgnoreCase));
+        }
+
+        [TestMethod]
         public async Task CallbackWritesSimplifiedInsightsFromTheVideoIndex()
         {
             const string index = """
@@ -119,14 +157,16 @@ namespace AzureCognitiveSearch.PowerSkills.Tests.VideoTests
             }
             """;
             var blobStore = new FakeBlobStore();
+            var token = await RegisterSubmissionAsync(blobStore);
             var callback = new VideoIndexingCallback(
                 new VideoIndexerClient(new HttpClient(CreateVideoIndexerHandler(index)), new FakeTokenCredential(), ResourceId, null),
                 blobStore, NullLogger<VideoIndexingCallback>.Instance);
 
-            var result = await callback.RunAsync(CreateCallbackRequest("?id=abc123&state=Processed"));
+            var result = await callback.RunAsync(CreateCallbackRequest($"?id=abc123&state=Processed&{VideoSubmissionToken.QueryParameterName}={token}"));
 
             Assert.IsInstanceOfType<OkResult>(result);
             Assert.AreEqual("abc123", blobStore.WrittenVideoId);
+            Assert.AreEqual("abc123", blobStore.Submissions.Values.Single().VideoId);
             Helpers.AssertJsonEquals("""
             {
               "content": "Hello world.",
@@ -145,19 +185,84 @@ namespace AzureCognitiveSearch.PowerSkills.Tests.VideoTests
         [TestMethod]
         public async Task CallbackIgnoresUnprocessedStatesAndRejectsInvalidIds()
         {
-            var handler = CreateVideoIndexerHandler("""{ "id": "abc123", "state": "Processing" }""");
+            var handler = CreateVideoIndexerHandler("""{ "id": "abc123", "state": "Processing", "videos": [ { "externalId": "https://videos.blob.core.windows.net/videos/folder/clip%201.mp4" } ] }""");
+            var blobStore = new FakeBlobStore();
+            var token = await RegisterSubmissionAsync(blobStore, "abc123");
+            var callback = new VideoIndexingCallback(
+                new VideoIndexerClient(new HttpClient(handler), new FakeTokenCredential(), ResourceId, null),
+                blobStore, NullLogger<VideoIndexingCallback>.Instance);
+
+            Assert.IsInstanceOfType<UnauthorizedResult>(await callback.RunAsync(CreateCallbackRequest("?id=abc123&state=Processed")));
+            Assert.IsInstanceOfType<UnauthorizedResult>(await callback.RunAsync(CreateCallbackRequest($"?id=../x&state=Processed&{VideoSubmissionToken.QueryParameterName}={token}")));
+            Assert.IsInstanceOfType<OkResult>(await callback.RunAsync(CreateCallbackRequest($"?id=abc123&state=Failed&{VideoSubmissionToken.QueryParameterName}={token}")));
+            Assert.AreEqual(0, handler.Requests.Count);
+
+            // The callback doesn't trust the query state; it reads the state from Video Indexer.
+            Assert.IsInstanceOfType<OkResult>(await callback.RunAsync(CreateCallbackRequest($"?id=abc123&state=Processed&{VideoSubmissionToken.QueryParameterName}={token}")));
+            Assert.IsNull(blobStore.WrittenVideoId);
+        }
+
+        [TestMethod]
+        public async Task CallbackRejectsUnknownTokenBeforeCallingVideoIndexer()
+        {
+            var handler = CreateVideoIndexerHandler();
             var blobStore = new FakeBlobStore();
             var callback = new VideoIndexingCallback(
                 new VideoIndexerClient(new HttpClient(handler), new FakeTokenCredential(), ResourceId, null),
                 blobStore, NullLogger<VideoIndexingCallback>.Instance);
 
-            Assert.IsInstanceOfType<BadRequestResult>(await callback.RunAsync(CreateCallbackRequest("?id=../x&state=Processed")));
-            Assert.IsInstanceOfType<OkResult>(await callback.RunAsync(CreateCallbackRequest("?id=abc123&state=Failed")));
-            Assert.AreEqual(0, handler.Requests.Count);
+            var result = await callback.RunAsync(CreateCallbackRequest($"?id=abc123&state=Processed&{VideoSubmissionToken.QueryParameterName}={VideoSubmissionToken.Create()}"));
 
-            // The callback doesn't trust the query state; it reads the state from Video Indexer.
-            Assert.IsInstanceOfType<OkResult>(await callback.RunAsync(CreateCallbackRequest("?id=abc123&state=Processed")));
+            Assert.IsInstanceOfType<UnauthorizedResult>(result);
+            Assert.AreEqual(0, handler.Requests.Count);
             Assert.IsNull(blobStore.WrittenVideoId);
+        }
+
+        [TestMethod]
+        public async Task CallbackRejectsAnIdThatDoesNotMatchTheSubmission()
+        {
+            var handler = CreateVideoIndexerHandler();
+            var blobStore = new FakeBlobStore();
+            var token = await RegisterSubmissionAsync(blobStore, "abc123");
+            var callback = new VideoIndexingCallback(
+                new VideoIndexerClient(new HttpClient(handler), new FakeTokenCredential(), ResourceId, null),
+                blobStore, NullLogger<VideoIndexingCallback>.Instance);
+
+            var result = await callback.RunAsync(CreateCallbackRequest($"?id=other456&state=Processed&{VideoSubmissionToken.QueryParameterName}={token}"));
+
+            Assert.IsInstanceOfType<NotFoundResult>(result);
+            Assert.AreEqual(0, handler.Requests.Count);
+            Assert.IsNull(blobStore.WrittenVideoId);
+        }
+
+        [TestMethod]
+        public async Task CallbackRejectsAnIndexForAnotherSourceVideo()
+        {
+            var index = """{ "id": "abc123", "state": "Processed", "videos": [ { "externalId": "https://videos.blob.core.windows.net/videos/other.mp4" } ] }""";
+            var handler = CreateVideoIndexerHandler(index);
+            var blobStore = new FakeBlobStore();
+            var token = await RegisterSubmissionAsync(blobStore);
+            var callback = new VideoIndexingCallback(
+                new VideoIndexerClient(new HttpClient(handler), new FakeTokenCredential(), ResourceId, null),
+                blobStore, NullLogger<VideoIndexingCallback>.Instance);
+
+            var result = await callback.RunAsync(CreateCallbackRequest($"?id=abc123&state=Processed&{VideoSubmissionToken.QueryParameterName}={token}"));
+
+            Assert.IsInstanceOfType<NotFoundResult>(result);
+            Assert.AreEqual(0, blobStore.InsightsWriteCount);
+            Assert.IsNull(blobStore.Submissions.Values.Single().VideoId);
+        }
+
+        private static async Task<string> RegisterSubmissionAsync(FakeBlobStore blobStore, string? videoId = null)
+        {
+            var token = VideoSubmissionToken.Create();
+            Assert.IsTrue(VideoSubmissionToken.TryHash(token, out var tokenHash));
+            await blobStore.RegisterVideoSubmissionAsync(tokenHash, VideoUrl, CancellationToken.None);
+            if (videoId is not null)
+            {
+                await blobStore.AssociateVideoIdAsync(tokenHash, videoId, CancellationToken.None);
+            }
+            return token;
         }
 
         private static HttpRequest CreateCallbackRequest(string query)
@@ -173,8 +278,10 @@ namespace AzureCognitiveSearch.PowerSkills.Tests.VideoTests
             public const string SignedUrl = "https://videos.blob.core.windows.net/videos/folder/clip%201.mp4?sv=fake&sig=fake";
 
             public List<string> ReadUrlRequests { get; } = new List<string>();
+            public Dictionary<string, VideoSubmission> Submissions { get; } = new();
             public string? WrittenVideoId { get; private set; }
             public BinaryData? WrittenContent { get; private set; }
+            public int InsightsWriteCount { get; private set; }
 
             public Task<Uri> CreateReadUrlAsync(string videoUrl, CancellationToken cancellationToken)
             {
@@ -186,6 +293,30 @@ namespace AzureCognitiveSearch.PowerSkills.Tests.VideoTests
             {
                 WrittenVideoId = videoId;
                 WrittenContent = content;
+                InsightsWriteCount++;
+                return Task.CompletedTask;
+            }
+
+            public Task RegisterVideoSubmissionAsync(string tokenHash, string sourceVideoUrl, CancellationToken cancellationToken)
+            {
+                Submissions.Add(tokenHash, new VideoSubmission(sourceVideoUrl, null, DateTimeOffset.UtcNow));
+                return Task.CompletedTask;
+            }
+
+            public Task<VideoSubmission?> GetVideoSubmissionAsync(string tokenHash, CancellationToken cancellationToken)
+                => Task.FromResult(Submissions.GetValueOrDefault(tokenHash));
+
+            public Task AssociateVideoIdAsync(string tokenHash, string videoId, CancellationToken cancellationToken)
+            {
+                if (!Submissions.TryGetValue(tokenHash, out var submission))
+                {
+                    throw new InvalidOperationException("Submission doesn't exist.");
+                }
+                if (submission.VideoId is not null && submission.VideoId != videoId)
+                {
+                    throw new InvalidOperationException("Submission is already associated with another video.");
+                }
+                Submissions[tokenHash] = submission with { VideoId = videoId };
                 return Task.CompletedTask;
             }
         }

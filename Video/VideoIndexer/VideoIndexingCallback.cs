@@ -12,9 +12,7 @@ using Microsoft.Extensions.Logging;
 namespace AzureCognitiveSearch.PowerSkills.Video.VideoIndexer
 {
     /// <summary>
-    /// Receives Video Indexer state notifications. The endpoint is anonymous so that no function key has to be
-    /// stored in Video Indexer or in app settings. It treats the request only as a hint: the video state, name,
-    /// and original path are always read back from the function's own Video Indexer account.
+    /// Receives Video Indexer state notifications authenticated by a per-upload bearer token.
     /// </summary>
     public class VideoIndexingCallback(VideoIndexerClient videoIndexer, IVideoBlobStore blobStore, ILogger<VideoIndexingCallback> logger)
     {
@@ -26,26 +24,45 @@ namespace AzureCognitiveSearch.PowerSkills.Video.VideoIndexer
         {
             var videoId = req.Query["id"].ToString();
             var state = req.Query["state"].ToString();
-            if (!VideoIndexerClient.IsValidVideoId(videoId))
+            if (!VideoIndexerClient.IsValidVideoId(videoId)
+                || !VideoSubmissionToken.TryHash(req.Query[VideoSubmissionToken.QueryParameterName].ToString(), out var tokenHash))
             {
-                return new BadRequestResult();
-            }
-            if (!string.Equals(state, "Processed", StringComparison.OrdinalIgnoreCase))
-            {
-                logger.LogInformation("Video Indexer callback for {VideoId} with state {State}.", videoId, state);
-                return new OkResult();
+                return new UnauthorizedResult();
             }
 
             try
             {
+                var submission = await blobStore.GetVideoSubmissionAsync(tokenHash, req.HttpContext.RequestAborted);
+                if (submission is null)
+                {
+                    return new UnauthorizedResult();
+                }
+                if (submission.VideoId is { } submittedVideoId
+                    && !string.Equals(submittedVideoId, videoId, StringComparison.Ordinal))
+                {
+                    return new NotFoundResult();
+                }
+                if (!string.Equals(state, "Processed", StringComparison.OrdinalIgnoreCase))
+                {
+                    logger.LogInformation("Authenticated Video Indexer callback for {VideoId} with state {State}.", videoId, state);
+                    return new OkResult();
+                }
+
                 var index = await videoIndexer.GetVideoIndexAsync(videoId, req.HttpContext.RequestAborted);
+                if (!string.Equals(index.Id, videoId, StringComparison.Ordinal)
+                    || !(index.Videos ?? []).Any(video => string.Equals(video.ExternalId, submission.SourceVideoUrl, StringComparison.Ordinal)))
+                {
+                    logger.LogWarning("Ignoring Video Indexer callback for {VideoId}: it doesn't match the submitted video.", videoId);
+                    return new NotFoundResult();
+                }
                 if (!string.Equals(index.State, "Processed", StringComparison.OrdinalIgnoreCase))
                 {
                     logger.LogWarning("Ignoring callback for {VideoId}: the video state is {State}.", videoId, index.State);
                     return new OkResult();
                 }
 
-                var insights = SimplifiedVideoInsights.FromIndex(index);
+                await blobStore.AssociateVideoIdAsync(tokenHash, videoId, req.HttpContext.RequestAborted);
+                var insights = SimplifiedVideoInsights.FromIndex(index) with { OriginalVideoPath = submission.SourceVideoUrl };
                 await blobStore.WriteInsightsAsync(videoId, BinaryData.FromObjectAsJson(insights, JsonSerializerOptions.Web), req.HttpContext.RequestAborted);
                 logger.LogInformation("Wrote simplified insights for {VideoId}.", videoId);
                 return new OkResult();

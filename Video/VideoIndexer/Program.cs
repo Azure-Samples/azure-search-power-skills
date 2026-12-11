@@ -6,6 +6,7 @@ using Azure.Identity;
 using AzureCognitiveSearch.PowerSkills.Video.VideoIndexer;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Builder;
+using Microsoft.ApplicationInsights.Extensibility;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -15,6 +16,7 @@ builder.ConfigureFunctionsWebApplication();
 builder.Services
     .AddApplicationInsightsTelemetryWorkerService()
     .ConfigureFunctionsApplicationInsights();
+builder.Services.AddSingleton<ITelemetryInitializer, CallbackTokenTelemetryInitializer>();
 
 TokenCredential credential = builder.Environment.IsDevelopment()
     ? new DefaultAzureCredential()
@@ -38,6 +40,7 @@ builder.Services.AddSingleton(_ => new VideoIndexerClient(
 builder.Services.AddSingleton<IVideoBlobStore>(_ => new BlobVideoStore(
     credential,
     builder.Configuration["VIDEO_CONTAINER_URL"],
-    builder.Configuration["INSIGHTS_CONTAINER_URL"]));
+    builder.Configuration["INSIGHTS_CONTAINER_URL"],
+    builder.Configuration["VIDEO_INDEXER_CALLBACK_STATE_CONTAINER_URL"]));
 
 builder.Build().Run();
