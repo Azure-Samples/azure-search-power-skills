@@ -103,6 +103,8 @@ def complete(client: openai.OpenAI, scenario: str, messages: list[dict[str, Any]
     choices = client.chat.completions.create(**options).choices
     if choices and choices[0].finish_reason == "length":
         raise RecordError("The model response was truncated by the completion token limit.")
+    if choices and choices[0].finish_reason == "content_filter":
+        raise RecordError("The model response was blocked or truncated by content filtering.")
     content = choices[0].message.content if choices else None
     if not content or not content.strip():
         raise RecordError("The model returned no visible content.")

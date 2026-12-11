@@ -139,7 +139,7 @@ Add a custom Web API skill to your Foundry IQ skillset. Inputs and outputs shoul
     "httpMethod": "POST",
     "timeout": "PT30S",
     "context": "/document/locations/*",
-    "batchSize": 10,
+    "batchSize": 1,
     "inputs": [
         {
             "name": "address",

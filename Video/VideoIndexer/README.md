@@ -207,6 +207,10 @@ Create a second indexer that reads the insights container with JSON parsing and 
     },
     "fieldMappings": [
         {
+            "sourceFieldName": "originalVideoName",
+            "targetFieldName": "metadata_storage_name"
+        },
+        {
             "sourceFieldName": "originalVideoPath",
             "targetFieldName": "<key-field>",
             "mappingFunction": { "name": "base64Encode" }
