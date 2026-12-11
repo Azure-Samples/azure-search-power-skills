@@ -1,75 +1,89 @@
-// Copyright (c) Microsoft. All rights reserved.  
-// Licensed under the MIT License. See LICENSE file in the project root for full license information.  
+// Copyright (c) Microsoft. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
 
+using Azure;
+using Azure.Identity;
 using AzureCognitiveSearch.PowerSkills.Common;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Azure.KeyVault;
-using Microsoft.Azure.Services.AppAuthentication;
-using Microsoft.Azure.Storage.Blob;
-using Microsoft.Azure.WebJobs;
-using Microsoft.Azure.WebJobs.Extensions.Http;
+using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Logging;
-using Newtonsoft.Json.Linq;
-using System;
-using System.Collections.Generic;
-using System.IO;
+using Newtonsoft.Json;
 
 namespace AzureCognitiveSearch.PowerSkills.Utils.DecryptBlobFile
 {
-    public static class DecryptBlobFile
+    public class DecryptBlobFile(EncryptedBlobReader reader, ILogger<DecryptBlobFile> logger)
     {
-        [FunctionName("decrypt-blob-file")]
-        public static IActionResult RunDecryptBlobFile(
-            [HttpTrigger(AuthorizationLevel.Function, "post", Route = null)] HttpRequest req,
-            ILogger log,
-            ExecutionContext executionContext)
-        {
-            log.LogInformation("DecryptBlobFile Custom Skill: C# HTTP trigger function processed a request.");
+        private const string SkillName = "decrypt-blob-file";
 
-            string skillName = executionContext.FunctionName;
-            IEnumerable<WebApiRequestRecord> requestRecords = WebApiSkillHelpers.GetRequestRecords(req);
-            if (requestRecords == null)
+        [Function(SkillName)]
+        public async Task<IActionResult> RunDecryptBlobFile(
+            [HttpTrigger(AuthorizationLevel.Function, "post")] HttpRequest req)
+        {
+            IEnumerable<WebApiRequestRecord>? records;
+            try
             {
-                return new BadRequestObjectResult($"{skillName} - Invalid request record array.");
+                records = await WebApiSkillHelpers.GetRequestRecordsAsync(req);
+            }
+            catch (JsonException)
+            {
+                records = null;
+            }
+            if (records == null || records.Any(record => record == null))
+            {
+                logger.LogWarning("Invalid request record array.");
+                return new BadRequestObjectResult($"{SkillName} - Invalid request record array.");
             }
 
-            // Set up access to keyvault to retrieve the key to decrypt the document with
-            // Requires that this Azure Function has access via managed identity to the Keyvault where the key is stored.
-            var azureServiceTokenProvider1 = new AzureServiceTokenProvider();
-            var kv = new KeyVaultClient(new KeyVaultClient.AuthenticationCallback(azureServiceTokenProvider1.KeyVaultTokenCallback));
-            KeyVaultKeyResolver cloudResolver = new KeyVaultKeyResolver(kv);
-            BlobEncryptionPolicy policy = new BlobEncryptionPolicy(null, cloudResolver);
-            BlobRequestOptions options = new BlobRequestOptions() { EncryptionPolicy = policy };
-
-            WebApiSkillResponse response = WebApiSkillHelpers.ProcessRequestRecords(skillName, requestRecords,
-                (inRecord, outRecord) =>
+            var response = await WebApiSkillHelpers.ProcessRequestRecordsAsync(SkillName, records, async (input, output) =>
+            {
+                if (input.Data?.ContainsKey("sasToken") == true)
                 {
-                    string blobUrl = (inRecord.Data.TryGetValue("blobUrl", out object blobUrlObject) ? blobUrlObject : null) as string;
-                    string sasToken = (inRecord.Data.TryGetValue("sasToken", out object sasTokenObject) ? sasTokenObject : null) as string;
+                    output.Errors.Add(new WebApiErrorWarningContract { Message = "Remove 'sasToken'. This skill uses managed identity." });
+                    return output;
+                }
 
-                    if (string.IsNullOrWhiteSpace(blobUrl))
+                var blobUrl = input.Data?.GetValueOrDefault("blobUrl") as string;
+                try
+                {
+                    var content = await reader.ReadAsync(blobUrl, req.HttpContext.RequestAborted);
+                    output.Data["decrypted_file_data"] = new Dictionary<string, string>
                     {
-                        outRecord.Errors.Add(new WebApiErrorWarningContract() { Message = $"Parameter '{nameof(blobUrl)}' is required to be present and a valid uri." });
-                        return outRecord;
-                    }
-
-                    CloudBlockBlob blob = new CloudBlockBlob(new Uri(WebApiSkillHelpers.CombineSasTokenWithUri(blobUrl, sasToken)));
-                    byte[] decryptedFileData;
-                    using (var np = new MemoryStream())
-                    {
-                        blob.DownloadToStream(np, null, options, null);
-                        decryptedFileData = np.ToArray();
-                    }
-                    FileReference decryptedFileReference = new FileReference()
-                    {
-                        data = Convert.ToBase64String(decryptedFileData)
+                        ["$type"] = "file",
+                        ["data"] = Convert.ToBase64String(content.ToMemory().Span)
                     };
-                    JObject jObject = JObject.FromObject(decryptedFileReference);
-                    jObject["$type"] = "file";
-                    outRecord.Data["decrypted_file_data"] = jObject;
-                    return outRecord;
-                });
+                }
+                catch (ArgumentException error)
+                {
+                    output.Errors.Add(new WebApiErrorWarningContract { Message = error.Message });
+                }
+                catch (InvalidDataException error)
+                {
+                    output.Errors.Add(new WebApiErrorWarningContract { Message = error.Message });
+                }
+                catch (RequestFailedException error)
+                {
+                    logger.LogWarning("Blob download or key unwrap failed: status {Status}, error code {ErrorCode}.",
+                        error.Status, error.ErrorCode);
+                    output.Errors.Add(new WebApiErrorWarningContract
+                    {
+                        Message = $"Could not download or decrypt the blob (status {error.Status}). Check the blob, Key Vault key, and identity permissions."
+                    });
+                }
+                catch (AuthenticationFailedException)
+                {
+                    logger.LogWarning("Could not authenticate to Azure Blob Storage or Key Vault.");
+                    output.Errors.Add(new WebApiErrorWarningContract { Message = "Could not authenticate to Azure Blob Storage or Key Vault." });
+                }
+                catch (System.Security.Cryptography.CryptographicException)
+                {
+                    logger.LogWarning("Blob decryption failed.");
+                    output.Errors.Add(new WebApiErrorWarningContract { Message = "Could not decrypt the blob. Check the encrypted data and key." });
+                }
+
+                return output;
+            });
+
             return new OkObjectResult(response);
         }
     }

@@ -1,64 +1,55 @@
-using System;
-using System.IO;
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.Azure.WebJobs;
-using Microsoft.Azure.WebJobs.Extensions.Http;
-using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
+// Copyright (c) Microsoft. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+
 using AzureCognitiveSearch.PowerSkills.Common;
-using Microsoft.Extensions.Configuration;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Azure.Functions.Worker;
+using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
 
 namespace AzureCognitiveSearch.PowerSkills.Utils.GetFileExtension
 {
-	public static class GetFileExtension
-	{
-		[FunctionName("get-file-extension")]
-		public static IActionResult RunGetFileExtension(
-			[HttpTrigger(AuthorizationLevel.Anonymous, "post", Route = null)] HttpRequest req,
-			ExecutionContext executionContext, ILogger log)
-		{
-			var config = new ConfigurationBuilder()
-				.SetBasePath(executionContext.FunctionAppDirectory)
-				.AddJsonFile("local.settings.json", optional: true, reloadOnChange: true)
-				.AddEnvironmentVariables()
-				.Build();
+    public class GetFileExtension(ILogger<GetFileExtension> logger)
+    {
+        private const string SkillName = "get-file-extension";
 
-			string skillName = executionContext.FunctionName;
-			log.LogInformation($"{skillName} Custom Skill: C# HTTP trigger function processed a request.");
+        [Function(SkillName)]
+        public async Task<IActionResult> RunGetFileExtension(
+            [HttpTrigger(AuthorizationLevel.Function, "post")] HttpRequest req)
+        {
+            IEnumerable<WebApiRequestRecord>? records;
+            try
+            {
+                records = await WebApiSkillHelpers.GetRequestRecordsAsync(req);
+            }
+            catch (JsonException)
+            {
+                records = null;
+            }
+            if (records == null || records.Any(record => record == null))
+            {
+                logger.LogWarning("Invalid request record array.");
+                return new BadRequestObjectResult($"{SkillName} - Invalid request record array.");
+            }
 
-			var requestRecords = WebApiSkillHelpers.GetRequestRecords(req);
-			if (requestRecords == null)
-			{
-				return new BadRequestObjectResult($"{skillName} - Invalid request record array.");
-			}
+            var response = WebApiSkillHelpers.ProcessRequestRecords(SkillName, records, (input, output) =>
+            {
+                if (input.Data?.TryGetValue("documentName", out var value) != true)
+                {
+                    output.Errors.Add(new WebApiErrorWarningContract { Message = "Input data is missing 'documentName'." });
+                    return output;
+                }
 
-			var response = WebApiSkillHelpers.ProcessRequestRecords(skillName, requestRecords,
-				(inRecord, outRecord) =>
-				{
-					try
-					{
-						var documentName = inRecord.Data["documentName"] as string;
-						var extension = "";
-						var fileName = "";
+                var name = value as string;
+                // Linux doesn't treat a backslash as a path separator.
+                name = string.IsNullOrWhiteSpace(name) ? string.Empty : name.Replace('\\', '/');
+                output.Data["extension"] = Path.GetExtension(name);
+                output.Data["fileName"] = Path.GetFileNameWithoutExtension(name);
+                return output;
+            });
 
-						if (!string.IsNullOrWhiteSpace(documentName))
-						{
-							extension = Path.GetExtension(documentName);
-							fileName = Path.GetFileNameWithoutExtension(documentName);
-						}
-
-						outRecord.Data.Add("extension", extension);
-						outRecord.Data.Add("fileName", fileName);
-					}
-					catch (Exception e)
-					{
-						outRecord.Errors.Add(new WebApiErrorWarningContract { Message = e.ToString() });
-					}
-
-					return outRecord;
-				});
-
-			return new OkObjectResult(response);
-		}
-	}
+            return new OkObjectResult(response);
+        }
+    }
 }

@@ -32,6 +32,24 @@ namespace AzureCognitiveSearch.PowerSkills.Common
             return docs.Values;
         }
 
+        // ASP.NET Core disallows synchronous body reads by default, so isolated-worker skills must use this overload.
+        public static async Task<IEnumerable<WebApiRequestRecord>> GetRequestRecordsAsync(HttpRequest req)
+        {
+            string jsonRequest;
+            using (var reader = new StreamReader(req.Body))
+            {
+                jsonRequest = await reader.ReadToEndAsync();
+            }
+            if (String.IsNullOrWhiteSpace(jsonRequest))
+            {
+                return null;
+            }
+            return JsonConvert.DeserializeObject<WebApiSkillRequest>(jsonRequest, new JsonSerializerSettings
+            {
+                DateParseHandling = DateParseHandling.None
+            })?.Values;
+        }
+
         public static WebApiSkillResponse ProcessRequestRecords(string functionName, IEnumerable<WebApiRequestRecord> requestRecords, Func<WebApiRequestRecord, WebApiResponseRecord, WebApiResponseRecord> processRecord)
         {
             WebApiSkillResponse response = new WebApiSkillResponse();
