@@ -3,17 +3,29 @@
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using AzureCognitiveSearch.PowerSkills.Text.Distinct;
-using System.Collections.Generic;
-using System.Linq;
-using System;
-using System.IO;
+using Microsoft.Extensions.Logging.Abstractions;
+using DistinctSkill = AzureCognitiveSearch.PowerSkills.Text.Distinct.Distinct;
 
 namespace AzureCognitiveSearch.PowerSkills.Tests.DistinctTests
 {
     [TestClass]
     public class DistinctTests
     {
-        [DataTestMethod]
+        [TestMethod]
+        public async Task FunctionUsesPackagedThesaurusAndReturnsArray()
+        {
+            var skill = new DistinctSkill(new Thesaurus(AppContext.BaseDirectory), NullLogger<DistinctSkill>.Instance);
+            var result = await Helpers.QueryFunction(
+                """{"values":[{"recordId":"1","data":{"words":["MSFT","Microsoft Corp.","USA","U.S.A."]}}]}""",
+                skill.RunDistinct);
+
+            var record = result.Values.Single();
+            Assert.AreEqual("1", record.RecordId);
+            CollectionAssert.AreEqual(new[] { "Microsoft", "USA" }, ((IEnumerable<string>)record.Data["distinct"]).ToArray());
+            Assert.HasCount(0, record.Errors);
+        }
+
+        [TestMethod]
         [DataRow("Case insensitive díàcrïtiçs señsîtive AaBbCcÉéeÀàaÇçcÑñn", "caseinsensitivedíàcrïtiçsseñsîtiveaabbccééeààaççcññn")]
         [DataRow("Spaces are removed", "spacesareremoved")]
         [DataRow("Punctuation, as well; that is good...", "punctuationaswellthatisgood")]
@@ -27,11 +39,11 @@ namespace AzureCognitiveSearch.PowerSkills.Tests.DistinctTests
                 new[] { "Microsoft", "Microsoft Corporation", "Microsoft corp.", "MSFT" }
             };
 
-        [DataTestMethod]
+        [TestMethod]
         [DataRow(new[] { "Acronym", "acornym", "a cro:n y.m "}, "A.C.R.O.N.Y.M")]
         [DataRow(new[] { "miCrosoft", "microsoft Corp;", "M.S.F.T."}, "Microsoft")]
         [DataRow(new[] { "Not found" }, "Not found")]
-        public void ThesaurusReturnsCanonicalFormOrWordIfNotFound(IEnumerable<string> words, string expectedCanonical)
+        public void ThesaurusReturnsCanonicalFormOrWordIfNotFound(string[] words, string expectedCanonical)
         {
             foreach (string word in words)
             {
@@ -39,7 +51,7 @@ namespace AzureCognitiveSearch.PowerSkills.Tests.DistinctTests
             }
         }
 
-        [DataTestMethod]
+        [TestMethod]
         [DataRow(
             "It is true that many acronyms are used at Microsoft. MSFT is no different as it's just an acronym for Microsoft.",
             "It is true that many A.C.R.O.N.Y.M are used at Microsoft no different as it's just an for")]
@@ -76,7 +88,7 @@ namespace AzureCognitiveSearch.PowerSkills.Tests.DistinctTests
         [TestMethod]
         public void ThesaurusConstructorThrowsForDuplicateLemmas()
         {
-            Assert.ThrowsException<InvalidDataException>(() => {
+            Assert.ThrowsExactly<InvalidDataException>(() => {
                 _ = new Thesaurus(new[]
                 {
                     new[] {"foo", "bar"},

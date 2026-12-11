@@ -13,7 +13,6 @@
     ProjectReference, as the skill is migrated to the isolated worker model.
   -->
   <ItemGroup>
-    <Compile Remove="DistinctTests\**" />
     <Compile Remove="GeoPointFromNameTests\**" />
     <Compile Remove="TextAnalyticsForHealthTests\**" />
     <Compile Remove="VideoTests\**" />
@@ -27,6 +26,9 @@
   <ItemGroup>
     <ProjectReference Include="..\..\Common\Common.csproj" />
     <ProjectReference Include="..\..\Template\HelloWorld\HelloWorld.csproj" />
+    <ProjectReference Include="..\..\Text\Distinct\Distinct.csproj" />
+    <ProjectReference Include="..\..\Utils\DecryptBlobFile\DecryptBlobFile.csproj" />
+    <ProjectReference Include="..\..\Utils\GetFileExtension\GetFileExtension.csproj" />
   </ItemGroup>
 
 </Project>
