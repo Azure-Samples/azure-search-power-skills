@@ -107,7 +107,7 @@ This project provides the following custom skills:
 In order to use the functions in this project, you'll need an active Azure subscription. Most of the functions can be used on their own for quick evaluation and experimentation, but they are meant for integration in Azure AI Search enrichment pipelines.  
 Each function may also add its own specific requirements, such as API keys for services they leverage.
 
-[Visual Studio](https://visualstudio.microsoft.com/) is recommended, but not required. You need a recent version of the C# compiler.
+[Visual Studio](https://visualstudio.microsoft.com/) is recommended, but not required. You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) for skills that have been migrated to the .NET 10 isolated worker model, such as [HelloWorld](Template/HelloWorld/README.md). Other C# skills still target .NET Core 3.1 and are being migrated.
 
 ### Installation and deployment
 
