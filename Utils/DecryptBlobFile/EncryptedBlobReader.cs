@@ -31,6 +31,7 @@ namespace AzureCognitiveSearch.PowerSkills.Utils.DecryptBlobFile
 
             var options = new SpecializedBlobClientOptions
             {
+                TrimBlobNameSlashes = false,
                 ClientSideEncryption = new ClientSideEncryptionOptions(ClientSideEncryptionVersion.V2_0)
                 {
                     KeyResolver = new KeyResolver(credential)
@@ -48,7 +49,7 @@ namespace AzureCognitiveSearch.PowerSkills.Utils.DecryptBlobFile
                 throw new ArgumentException("Supply an HTTPS blob URL in the configured container, without a SAS or other query parameters.");
             }
 
-            var target = new BlobUriBuilder(blobUri);
+            var target = new BlobUriBuilder(blobUri, trimBlobNameSlashes: false);
             if (target.BlobContainerName != container.Name || string.IsNullOrEmpty(target.BlobName))
             {
                 throw new ArgumentException("Supply a blob URL in the configured container.");
@@ -72,6 +73,14 @@ namespace AzureCognitiveSearch.PowerSkills.Utils.DecryptBlobFile
             catch (JsonException)
             {
                 throw new InvalidDataException("The blob has invalid client-side encryption metadata.");
+            }
+
+            if (metadata.DescendantsAndSelf().OfType<JObject>().Any(obj =>
+                obj.Properties()
+                    .GroupBy(property => property.Name, StringComparer.InvariantCultureIgnoreCase)
+                    .Any(group => group.Count() > 1)))
+            {
+                throw new InvalidDataException("The blob has ambiguous client-side encryption metadata.");
             }
 
             if (metadata.SelectToken("EncryptionAgent.Protocol") is not JValue { Value: "2.0" })
