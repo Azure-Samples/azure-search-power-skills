@@ -73,8 +73,9 @@ def build_messages(scenario: str, data: dict[str, Any], prompts: dict[str, str])
         ]
 
     image = data.get("image")
-    if not isinstance(image, dict) or not isinstance(image.get("data"), str) or not isinstance(image.get("contentType"), str):
-        raise RecordError("Input 'image' must be a normalized image with 'data' and 'contentType'.")
+    if not isinstance(image, dict) or not isinstance(image.get("data"), str) or not isinstance(image.get("contentType", "image/jpeg"), str):
+        raise RecordError("Input 'image' must contain Base64 'data' and an optional string 'contentType'.")
+    image = {**image, "contentType": image.get("contentType", "image/jpeg")}
     try:
         base64.b64decode(image["data"], validate=True)
     except (binascii.Error, ValueError):
