@@ -6,8 +6,8 @@ The model runs inside the function app, so the skill doesn't call any other serv
 
 import json
 import logging
-from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Any, Callable
 
 import azure.functions as func
@@ -42,9 +42,16 @@ class Scorer:
         return int(predict(self._session, input_ids, attention_masks)[0])
 
 
-@lru_cache(maxsize=1)
+_scorer_lock = Lock()
+_scorer: Scorer | None = None
+
+
 def get_scorer() -> Scorer:
-    return Scorer()
+    global _scorer
+    with _scorer_lock:
+        if _scorer is None:
+            _scorer = Scorer()
+        return _scorer
 
 
 def process_record(record: dict[str, Any], scorer_factory: Callable[[], Any]) -> dict[str, Any]:

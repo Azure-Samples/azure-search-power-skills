@@ -17,17 +17,19 @@ import function_app  # noqa: E402
 
 
 class FakeClient:
-    def __init__(self, content="result", error=None):
+    def __init__(self, content="result", error=None, *, has_choice=True):
         self.calls = []
         self.content = content
         self.error = error
+        self.has_choice = has_choice
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
 
     def create(self, **options):
         self.calls.append(options)
         if self.error:
             raise self.error
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=self.content))])
+        choices = [SimpleNamespace(message=SimpleNamespace(content=self.content))] if self.has_choice else []
+        return SimpleNamespace(choices=choices)
 
 
 def body(*records):
@@ -65,6 +67,24 @@ class HandleRequestTests(unittest.TestCase):
 
         self.assertEqual({"generative-caption": "a caption"}, result["values"][0]["data"])
         self.assertEqual("data:image/png;base64,aGVsbG8=", client.calls[0]["messages"][1]["content"][0]["image_url"]["url"])
+
+    def test_empty_completions_are_record_errors(self):
+        inputs = {
+            "summarization": {"text": "source text"},
+            "image-captioning": {"image": {"data": "aGVsbG8=", "contentType": "image/png"}},
+            "entity-recognition": {"text": "source text"},
+        }
+        for scenario, data in inputs.items():
+            for content, has_choice in ((None, True), ("", True), (" \n", True), (None, False)):
+                with self.subTest(scenario=scenario, content=content, has_choice=has_choice):
+                    client = FakeClient(content, has_choice=has_choice)
+                    status, result = function_app.handle_request(body(data), scenario, lambda: client)
+
+                    self.assertEqual(200, status)
+                    self.assertEqual(
+                        {"recordId": "0", "data": {}, "errors": [{"message": "The model returned no visible content."}], "warnings": []},
+                        result["values"][0],
+                    )
 
     def test_record_validation_errors_dont_fail_other_records(self):
         client = FakeClient("ok")

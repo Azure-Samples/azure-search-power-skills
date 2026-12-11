@@ -23,7 +23,7 @@ The model is a BERT classifier in ONNX format that runs inside the function app.
 ## Requirements
 
 - Python 3.13 and Azure Functions v4 (Python v2 programming model). For local runs, install [Azure Functions Core Tools](https://learn.microsoft.com/azure/azure-functions/functions-run-local).
-- The deployment package includes the 67-MB model in [Watchdog/Model](./Watchdog/Model). The function loads it the first time it's called in each instance, so the first request takes a few seconds longer.
+- The deployment package includes the 67-MB model in [Watchdog/Model](./Watchdog/Model). Each Python worker process loads the model on its first scoring request. Concurrent requests in that process wait for the same model to finish loading.
 
 ## Deployment
 

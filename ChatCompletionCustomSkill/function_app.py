@@ -99,7 +99,10 @@ def complete(client: openai.OpenAI, scenario: str, messages: list[dict[str, Any]
     }
     if scenario == "entity-recognition":
         options["response_format"] = {"type": "json_object"}
-    content = client.chat.completions.create(**options).choices[0].message.content or ""
+    choices = client.chat.completions.create(**options).choices
+    content = choices[0].message.content if choices else None
+    if not content or not content.strip():
+        raise RecordError("The model returned no visible content.")
 
     if scenario == "summarization":
         return {"generative-summary": content}

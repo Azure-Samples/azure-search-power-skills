@@ -1,5 +1,8 @@
 import importlib.util
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, BrokenBarrierError
+from unittest import mock
 
 import function_app
 from Watchdog.PreprocessData import normalize_text, truncate_text
@@ -65,6 +68,34 @@ class HandleRequestTests(unittest.TestCase):
         record = result["values"][0]
         self.assertEqual({}, record["data"])
         self.assertEqual("Unexpected error while scoring the text.", record["errors"][0]["message"])
+
+
+class ScorerInitializationTests(unittest.TestCase):
+    def test_concurrent_requests_share_one_scorer(self):
+        requests_ready = Barrier(2)
+        constructors = Barrier(2)
+
+        def initialize():
+            # Hold initialization open long enough for an unguarded second constructor to enter.
+            try:
+                constructors.wait(timeout=1)
+            except BrokenBarrierError:
+                pass
+            return FakeScorer()
+
+        def get_scorer():
+            requests_ready.wait(timeout=5)
+            return function_app.get_scorer()
+
+        with (
+            mock.patch.object(function_app, "_scorer", None, create=True),
+            mock.patch.object(function_app, "Scorer", side_effect=initialize) as factory,
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            first = executor.submit(get_scorer)
+            second = executor.submit(get_scorer)
+            self.assertIs(first.result(timeout=5), second.result(timeout=5))
+            factory.assert_called_once_with()
 
 
 class PreprocessTests(unittest.TestCase):
