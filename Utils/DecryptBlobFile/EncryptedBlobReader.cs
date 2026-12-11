@@ -74,6 +74,21 @@ namespace AzureCognitiveSearch.PowerSkills.Utils.DecryptBlobFile
                 throw new InvalidDataException("The blob has invalid client-side encryption metadata.");
             }
 
+            static void RejectAmbiguousProperties(JToken token)
+            {
+                if (token is JObject obj && obj.Properties()
+                    .GroupBy(property => property.Name, StringComparer.InvariantCultureIgnoreCase)
+                    .Any(group => group.Skip(1).Any()))
+                {
+                    throw new InvalidDataException("The blob has ambiguous client-side encryption metadata.");
+                }
+                foreach (var child in token.Children())
+                {
+                    RejectAmbiguousProperties(child);
+                }
+            }
+            RejectAmbiguousProperties(metadata);
+
             if (metadata.SelectToken("EncryptionAgent.Protocol") is not JValue { Value: "2.0" })
             {
                 throw new InvalidDataException("The blob must use version 2.0 client-side encryption.");
