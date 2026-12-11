@@ -2,21 +2,21 @@
 ![C#](https://img.shields.io/badge/language-C%23-brightgreen)
 
 > [!IMPORTANT]  
-> As of November 15, 2023, Azure Cognitive Search has been renamed to Azure AI Search.
+> Azure AI Search is now Foundry IQ. Previously, as of November 15, 2023, Azure Cognitive Search was renamed to Azure AI Search.
 
-# Azure AI Search Custom Skills Samples (AI enrichment skillsets)
+# Foundry IQ (Azure AI Search) Custom Skills Samples (AI enrichment skillsets)
 
-A collection of sample implementations for **custom skill functionality in Azure AI Search**.
+A collection of sample implementations for **custom skill functionality in Foundry IQ (Azure AI Search)**.
 
 > **Previously known as:** **Azure Search Power Skills**  
 > This repository may still be referenced by its former name in older documentation, links, and conversations.
 
 > **Terminology clarification**  
-> In this repository, “skills” refers to **Azure AI Search skillset enrichment skills** (including **Custom Web API skills** used during indexing), not agent/copilot skills.
+> In this repository, “skills” refers to **Foundry IQ skillset enrichment skills** (including **Custom Web API skills** used during indexing), not agent/copilot skills.
 
 ## Why this repository exists
 
-Azure AI Search includes many built-in enrichment skills.  
+Foundry IQ includes many built-in enrichment skills.  
 This repository provides examples for scenarios where you need **custom logic** that built-in skills don’t provide directly, such as:
 
 - Custom transformations and enrichment output shaping
@@ -30,7 +30,7 @@ This repo contains reusable samples and patterns for:
 - Building and hosting **Custom Web API skills**
 - Implementing custom enrichment components in C# and Python
 - Testing and iterating on enrichment logic
-- Integrating custom outputs into Azure AI Search skillsets
+- Integrating custom outputs into Foundry IQ skillsets
 
 Language composition of this repository:
 - C# (~70%)
@@ -40,7 +40,7 @@ Language composition of this repository:
 ## When to use built-in skills vs custom skills
 
 Use **built-in skills** when:
-- The required enrichment already exists in Azure AI Search
+- The required enrichment already exists in Foundry IQ
 - You can achieve the needed output with standard configuration
 
 Use **custom skills** when:
@@ -48,7 +48,7 @@ Use **custom skills** when:
 - You need strict control over transformation/business logic
 - You must call external APIs, private models, or internal systems
 
-## Core Azure AI Search documentation
+## Core Foundry IQ (Azure AI Search) documentation
 
 Start here for official guidance:
 
@@ -61,7 +61,7 @@ Start here for official guidance:
 - **Built-in skills reference**  
   https://learn.microsoft.com/azure/search/cognitive-search-predefined-skills
 
-- **Indexers in Azure AI Search**  
+- **Indexers in Foundry IQ**  
   https://learn.microsoft.com/azure/search/search-indexer-overview
 
 - **Enrichment concepts (skillsets/pipeline context)**  
@@ -78,7 +78,7 @@ Start here for official guidance:
 
 ## Scope note
 
-This repository is specifically for **Azure AI Search skillset custom enrichment samples** and related implementation patterns.
+This repository is specifically for **Foundry IQ skillset custom enrichment samples** and related implementation patterns.
 
 ## Skills
 
@@ -87,7 +87,7 @@ This project provides the following custom skills:
 
 | Skill | Description | Type |Language | Environment |Deployment|
 | --- | ----------- | -------| ----------- | ----------- | ----------- |
-| [Chat completion Custom Skill](ChatCompletionCustomSkill/README.md) | Demonstrates how to use chat-completion inference capabilities of language models (including Azure OpenAI models) deployed in Azure AI Foundry in a custom web API skillset in Azure AI Search. | Text | ![python](https://img.shields.io/badge/language-python-orange) | Azure Functions | [![Deploy to Azure](http://azuredeploy.net/deploybutton.svg)](https://ms.portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure-Samples%2Fazure-search-power-skills%2Fmain%2FChatCompletionCustomSkill%2Fazuredeploy.json) |
+| [Chat completion Custom Skill](ChatCompletionCustomSkill/README.md) | Demonstrates how to use chat-completion inference capabilities of language models (including Azure OpenAI models) deployed in Azure AI Foundry in a custom web API skillset in Foundry IQ. | Text | ![python](https://img.shields.io/badge/language-python-orange) | Azure Functions | [![Deploy to Azure](http://azuredeploy.net/deploybutton.svg)](https://ms.portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure-Samples%2Fazure-search-power-skills%2Fmain%2FChatCompletionCustomSkill%2Fazuredeploy.json) |
 | [GeoPointFromName](Geo/GeoPointFromName/README.md) | Retrieves coordinates from place names and addresses. | Geography | ![C#](https://img.shields.io/badge/language-C%23-brightgreen) | Azure Functions | [![Deploy to Azure](http://azuredeploy.net/deploybutton.svg)](https://ms.portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure-Samples%2Fazure-search-power-skills%2Fmaster%2FGeo%2FGeoPointFromName%2Fazuredeploy.json) |
 | [Distinct](Text/Distinct/README.md) | De-duplicates a list of terms. | Text | ![C#](https://img.shields.io/badge/language-C%23-brightgreen) | Azure Functions | |
 | [TextAnalyticsForHealth](Text/TextAnalyticsForHealth/README.md) | A wrapper for the Text Analytics for Health API. | Text | ![C#](https://img.shields.io/badge/language-C%23-brightgreen) | Azure Functions | [![Deploy to Azure](http://azuredeploy.net/deploybutton.svg)](https://ms.portal.azure.com/#create/Microsoft.Template/uri/https://raw.githubusercontent.com/Azure-Samples/azure-search-power-skills/main/Text/TextAnalyticsForHealth/azuredeploy.json) |
@@ -104,7 +104,7 @@ This project provides the following custom skills:
 
 ### Prerequisites
 
-In order to use the functions in this project, you'll need an active Azure subscription. Most of the functions can be used on their own for quick evaluation and experimentation, but they are meant for integration in Azure AI Search enrichment pipelines.  
+In order to use the functions in this project, you'll need an active Azure subscription. Most of the functions can be used on their own for quick evaluation and experimentation, but they are meant for integration in Foundry IQ enrichment pipelines.  
 Each function may also add its own specific requirements, such as API keys for services they leverage.
 
 [Visual Studio](https://visualstudio.microsoft.com/) is recommended, but not required. You need a recent version of the C# compiler.
@@ -138,7 +138,7 @@ Here are a few suggestions of simple contributions to get you started:
 ## Resources
 
 - [Contribution guidelines](CONTRIBUTING.md)
-- [Azure AI Search documentation](https://learn.microsoft.com/azure/search/)
+- [Foundry IQ documentation](https://learn.microsoft.com/azure/search/)
 - [Custom Web API skill (official docs)](https://learn.microsoft.com/azure/search/cognitive-search-custom-skill-web-api)
 - [Azure Functions documentation](https://learn.microsoft.com/azure/azure-functions/)
 - [JFK Files sample dataset](https://github.com/microsoft/AzureSearch_JFK_Files)
