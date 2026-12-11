@@ -26,7 +26,8 @@ namespace AzureCognitiveSearch.PowerSkills.Common
             {
                 return null;
             }
-            return JsonConvert.DeserializeObject<WebApiSkillRequest>(jsonRequest)?.Values;
+            return JsonConvert.DeserializeObject<WebApiSkillRequest>(jsonRequest,
+                new JsonSerializerSettings { DateParseHandling = DateParseHandling.None })?.Values;
         }
 
         public static WebApiSkillResponse ProcessRequestRecords(string functionName, IEnumerable<WebApiRequestRecord> requestRecords, Func<WebApiRequestRecord, WebApiResponseRecord, WebApiResponseRecord> processRecord)

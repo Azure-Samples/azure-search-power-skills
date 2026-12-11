@@ -21,7 +21,8 @@ TokenCredential credential = builder.Environment.IsDevelopment()
     : new ManagedIdentityCredential(ManagedIdentityId.SystemAssigned);
 
 var callbackUrl = builder.Configuration["VIDEO_INDEXER_CALLBACK_URL"];
-if (string.IsNullOrWhiteSpace(callbackUrl) && !string.IsNullOrWhiteSpace(builder.Configuration["WEBSITE_HOSTNAME"]))
+if (!builder.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(callbackUrl)
+    && !string.IsNullOrWhiteSpace(builder.Configuration["WEBSITE_HOSTNAME"]))
 {
     callbackUrl = $"https://{builder.Configuration["WEBSITE_HOSTNAME"]}/api/{VideoIndexingCallback.FunctionName}";
 }
