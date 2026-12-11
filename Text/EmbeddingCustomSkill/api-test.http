@@ -11,7 +11,7 @@ x-functions-key: {{functionKey}}
     {
       "recordId": "1",
       "data": {
-        "text": "Azure AI Search supports custom skills for document enrichment."
+        "text": "Foundry IQ supports custom skills for document enrichment."
       }
     },
     {

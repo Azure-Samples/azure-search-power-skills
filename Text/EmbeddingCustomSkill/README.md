@@ -1,24 +1,24 @@
-# Custom embedding skill for Azure AI Search
+# Custom embedding skill for Foundry IQ (Azure AI Search)
 
-Generate text embeddings with a Foundry-hosted Cohere model that isn't available through your Azure AI Search built-in embedding skills. This Python Azure Function does only document embedding: it accepts text, calls the model, and returns a vector using the [Custom Web API skill contract](https://learn.microsoft.com/azure/search/cognitive-search-custom-skill-web-api).
+Generate text embeddings with a Foundry-hosted Cohere model that isn't available through Foundry IQ's built-in embedding skills. This Python Azure Function does only document embedding: it accepts text, calls the model, and returns a vector using the [Custom Web API skill contract](https://learn.microsoft.com/azure/search/cognitive-search-custom-skill-web-api).
 
 Use **Cohere Embed v5 Fast** as a starting point. The deployment name is configurable, so the same function also supports Embed v5 Pro, Embed v4, or another deployment exposing the same Cohere v2 Embed request and response schema. This isn't a generic adapter for every embedding API.
 
-The model call uses managed identity, not a model API key. Azure AI Search calls the function with a function key. Backup, migration, chunking, chat completion, and query-time vectorization aren't included.
+The model call uses managed identity, not a model API key. Foundry IQ calls the function with a function key. Backup, migration, chunking, chat completion, and query-time vectorization aren't included.
 
 ## Prerequisites
 
 - Python 3.12, [Azure Functions Core Tools v4](https://learn.microsoft.com/azure/azure-functions/functions-run-local), and Azure CLI.
 - A deployed Cohere embedding model on a Foundry resource with the native provider endpoint and Microsoft Entra authentication enabled.
 - [Model inference access](#grant-access-to-the-model) for the function's managed identity in Azure and for your developer account when running locally.
-- An Azure AI Search index, indexer, and a vector field with dimensions matching the configured model output.
+- A Foundry IQ index, indexer, and vector field with dimensions matching the configured model output.
 - For local hosting with the example storage setting, run the [Azurite storage emulator](https://learn.microsoft.com/azure/storage/common/storage-use-azurite).
 
 Select an available model in your region. Cohere documents the current model IDs as `embed-v5.0-fast`, `embed-v5.0-pro`, and `embed-v4.0`; Foundry requests must use **your deployment name**, which can differ from these IDs. See [Cohere model details](https://docs.cohere.com/docs/cohere-embed).
 
 ### Grant access to the model
 
-Before calling the skill, assign **Cognitive Services User** on the Foundry resource that hosts the model (`Microsoft.CognitiveServices/accounts`), not on the Foundry project or the Azure AI Search service. Use an account with permission to assign Azure roles on that resource.
+Before calling the skill, assign **Cognitive Services User** on the Foundry resource that hosts the model (`Microsoft.CognitiveServices/accounts`), not on the Foundry project or Foundry IQ service. Use an account with permission to assign Azure roles on that resource.
 
 1. For an existing function app that doesn't have a managed identity, open the function app in the Azure portal. Under **Identity** > **System assigned**, set **Status** to **On** and select **Save**. The sample deployment template enables this identity for you, but doesn't grant it model access.
 2. On the Foundry resource, select **Access control (IAM)** > **Add** > **Add role assignment**. Select **Cognitive Services User**, then select **Next**.
@@ -100,7 +100,7 @@ The example vector is abbreviated. Actual vectors contain exactly `COHERE_DIMENS
 
 Invalid text produces a record-level `errors: [{"message": "..."}]` with empty `data`; other valid records still run. Invalid JSON, record IDs, or batch sizes produce HTTP 400 before any model call. The function batches all valid texts into one model request and preserves their association with the original record IDs.
 
-Provider throttling returns HTTP 429; provider 5xx, network, and identity failures return HTTP 503. `Retry-After` is forwarded when supplied for throttling or provider 5xx responses. Other provider failures, malformed responses, and dimension mismatches return HTTP 502. Azure AI Search retries HTTP 429, 502, and 503 twice. These are whole-batch failures, not empty-vector successes; provider response bodies aren't returned or logged.
+Provider throttling returns HTTP 429; provider 5xx, network, and identity failures return HTTP 503. `Retry-After` is forwarded when supplied for throttling or provider 5xx responses. Other provider failures, malformed responses, and dimension mismatches return HTTP 502. Foundry IQ retries HTTP 429, 502, and 503 twice. These are whole-batch failures, not empty-vector successes; provider response bodies aren't returned or logged.
 
 One provider-rejected input can fail the entire model batch. Set `batchSize` to `1` when isolating such failures. Keep chunk sizes within model limits and account for retried calls in model quota and cost estimates.
 
