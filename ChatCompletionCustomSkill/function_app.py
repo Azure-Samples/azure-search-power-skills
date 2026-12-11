@@ -101,6 +101,8 @@ def complete(client: openai.OpenAI, scenario: str, messages: list[dict[str, Any]
     if scenario == "entity-recognition":
         options["response_format"] = {"type": "json_object"}
     choices = client.chat.completions.create(**options).choices
+    if choices and choices[0].finish_reason == "length":
+        raise RecordError("The model response was truncated by the completion token limit.")
     content = choices[0].message.content if choices else None
     if not content or not content.strip():
         raise RecordError("The model returned no visible content.")
@@ -113,9 +115,9 @@ def complete(client: openai.OpenAI, scenario: str, messages: list[dict[str, Any]
         entities = json.loads(content).get("entities")
     except (json.JSONDecodeError, AttributeError):
         entities = None
-    if not isinstance(entities, list):
-        raise RecordError("The model didn't return a JSON object with an 'entities' array.")
-    return {"entities": [str(entity) for entity in entities]}
+    if not isinstance(entities, list) or not all(isinstance(entity, str) for entity in entities):
+        raise RecordError("The model didn't return a JSON object with an 'entities' array of strings.")
+    return {"entities": entities}
 
 
 def describe_error(error: Exception) -> str:

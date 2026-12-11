@@ -17,18 +17,19 @@ import function_app  # noqa: E402
 
 
 class FakeClient:
-    def __init__(self, content="result", error=None, *, has_choice=True):
+    def __init__(self, content="result", error=None, *, has_choice=True, finish_reason="stop"):
         self.calls = []
         self.content = content
         self.error = error
         self.has_choice = has_choice
+        self.finish_reason = finish_reason
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
 
     def create(self, **options):
         self.calls.append(options)
         if self.error:
             raise self.error
-        choices = [SimpleNamespace(message=SimpleNamespace(content=self.content))] if self.has_choice else []
+        choices = [SimpleNamespace(message=SimpleNamespace(content=self.content), finish_reason=self.finish_reason)] if self.has_choice else []
         return SimpleNamespace(choices=choices)
 
 
@@ -59,6 +60,40 @@ class HandleRequestTests(unittest.TestCase):
         _, result = function_app.handle_request(body({"text": "x"}), "entity-recognition", lambda: FakeClient("Contoso, Seattle"))
 
         self.assertIn("entities", result["values"][0]["errors"][0]["message"])
+
+    def test_entity_recognition_rejects_non_string_items(self):
+        for entity in (None, {"name": "Contoso"}, 42, True, ["Contoso"]):
+            with self.subTest(entity=entity):
+                client = FakeClient(json.dumps({"entities": ["Seattle", entity]}))
+                status, result = function_app.handle_request(body({"text": "source text"}), "entity-recognition", lambda: client)
+
+                self.assertEqual(200, status)
+                self.assertEqual(
+                    {"recordId": "0", "data": {}, "errors": [{"message": "The model didn't return a JSON object with an 'entities' array of strings."}], "warnings": []},
+                    result["values"][0],
+                )
+
+    def test_entity_recognition_accepts_an_empty_array(self):
+        _, result = function_app.handle_request(body({"text": "source text"}), "entity-recognition", lambda: FakeClient('{"entities": []}'))
+
+        self.assertEqual({"recordId": "0", "data": {"entities": []}, "errors": [], "warnings": []}, result["values"][0])
+
+    def test_nonempty_truncated_completions_are_record_errors(self):
+        inputs = {
+            "summarization": ({"text": "source text"}, "Incomplete summary"),
+            "image-captioning": ({"image": {"data": "aGVsbG8=", "contentType": "image/png"}}, "Incomplete caption"),
+            "entity-recognition": ({"text": "source text"}, '{"entities": ["Contoso"]}'),
+        }
+        for scenario, (data, content) in inputs.items():
+            with self.subTest(scenario=scenario):
+                client = FakeClient(content, finish_reason="length")
+                status, result = function_app.handle_request(body(data), scenario, lambda: client)
+
+                self.assertEqual(200, status)
+                self.assertEqual(
+                    {"recordId": "0", "data": {}, "errors": [{"message": "The model response was truncated by the completion token limit."}], "warnings": []},
+                    result["values"][0],
+                )
 
     def test_image_captioning_sends_data_url(self):
         client = FakeClient("a caption")

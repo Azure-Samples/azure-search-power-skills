@@ -117,7 +117,7 @@ With the `scenario: entity-recognition` header, the model returns an array of en
 }
 ```
 
-If a record fails, its `data` is empty and `errors` contains a message. A completion with no visible text is a record error, not a successful enrichment. For HTTP errors from the model endpoint, the message includes the status code but not the response body.
+If a record fails, its `data` is empty and `errors` contains a message. A completion with no visible text or one truncated by the completion token limit is a record error, not a successful enrichment. Entity-recognition responses must contain an `entities` array of strings; other item types are rejected rather than converted to text. For HTTP errors from the model endpoint, the message includes the status code but not the response body.
 
 ## Sample skillset integration
 
