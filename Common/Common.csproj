@@ -7,8 +7,8 @@
   </PropertyGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
-    <PackageReference Include="Microsoft.AspNetCore.Http.Abstractions" Version="2.2.0" />
-    <!-- Overrides the vulnerable 4.5.0 version brought in transitively by Microsoft.AspNetCore.Http.Abstractions 2.2.0. -->
+    <PackageReference Include="Microsoft.AspNetCore.Http.Abstractions" Version="2.3.15" />
+    <!-- Overrides the vulnerable transitive System.Text.Encodings.Web version. -->
     <PackageReference Include="System.Text.Encodings.Web" Version="10.0.16" />
   </ItemGroup>
 
