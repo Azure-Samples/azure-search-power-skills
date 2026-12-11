@@ -1,19 +1,20 @@
-// edit this url based on whatever you are using to test locally 
-// (usually localhost or another endpoiint)
-@localHostBaseUrl = http://localhost:7071
-
-@deployedMiniModelHostBaseUrl = https://YOUR-DEPLOYED-FUNNCTION-URL.azurewebsites.net
+// Local Functions host (func start). Function keys aren't checked locally.
+@baseUrl = http://localhost:7071
+// For a deployed Flex Consumption app, use its default host name and a function key:
+// @baseUrl = https://<default-host-name>
+@functionKey = <function-key>
 
 @customSkillPath = /api/custom_skill
 
 // healthcheck endpoint
-GET {{localHostBaseUrl}}/api/health
+GET {{baseUrl}}/api/health
 
 ### 
 
 # summarization example request
-POST {{localHostBaseUrl}}{{customSkillPath}}
+POST {{baseUrl}}{{customSkillPath}}
 Content-Type: application/json
+x-functions-key: {{functionKey}}
 Scenario: summarization
 
 {
@@ -30,8 +31,9 @@ Scenario: summarization
 ###
 
 # entity recognition example request
-POST {{localHostBaseUrl}}{{customSkillPath}}
+POST {{baseUrl}}{{customSkillPath}}
 Content-Type: application/json
+x-functions-key: {{functionKey}}
 Scenario: entity-recognition
 
 {
@@ -47,8 +49,9 @@ Scenario: entity-recognition
 
 ###
 
-POST {{localHostBaseUrl}}{{customSkillPath}}
+POST {{baseUrl}}{{customSkillPath}}
 Content-Type: application/json
+x-functions-key: {{functionKey}}
 Scenario: image-captioning
 
 # image captioning request using a person presenting

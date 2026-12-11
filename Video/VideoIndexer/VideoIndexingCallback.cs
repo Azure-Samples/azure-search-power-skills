@@ -1,88 +1,66 @@
-﻿// Copyright (c) Microsoft. All rights reserved.  
-// Licensed under the MIT License. See LICENSE file in the project root for full license information.  
+// Copyright (c) Microsoft. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
 
-using System;
-using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
-using AzureCognitiveSearch.PowerSkills.Video.VideoIndexer.VideoIndexerModels;
+using System.Text.Json;
+using Azure;
+using Azure.Identity;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Azure.WebJobs;
-using Microsoft.Azure.WebJobs.Extensions.Http;
+using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Primitives;
-using Newtonsoft.Json;
 
 namespace AzureCognitiveSearch.PowerSkills.Video.VideoIndexer
 {
-    public class VideoIndexingCallback
+    /// <summary>
+    /// Receives Video Indexer state notifications. The endpoint is anonymous so that no function key has to be
+    /// stored in Video Indexer or in app settings. It treats the request only as a hint: the video state, name,
+    /// and original path are always read back from the function's own Video Indexer account.
+    /// </summary>
+    public class VideoIndexingCallback(VideoIndexerClient videoIndexer, IVideoBlobStore blobStore, ILogger<VideoIndexingCallback> logger)
     {
-        private readonly IVideoIndexerClient _videoIndexerClient;
+        public const string FunctionName = "video-indexer-callback";
 
-        public VideoIndexingCallback(IVideoIndexerClient videoIndexerClient)
-        {
-            _videoIndexerClient = videoIndexerClient;
-        }
-        
-        [FunctionName("video-indexer-callback")]
+        [Function(FunctionName)]
         public async Task<IActionResult> RunAsync(
-            [HttpTrigger(AuthorizationLevel.Function, "post", Route = null)]
-            HttpRequest req,
-            IBinder binder,
-            ILogger log)
+            [HttpTrigger(AuthorizationLevel.Anonymous, "post")] HttpRequest req)
         {
-            var encodedVideoPath = req.Query["encodedPath"];
-            var indexerId = req.Query["id"];
-            var indexerState = req.Query["state"];
-
-            if (indexerState[0] != "Processed")
+            var videoId = req.Query["id"].ToString();
+            var state = req.Query["state"].ToString();
+            if (!VideoIndexerClient.IsValidVideoId(videoId))
             {
-                log.LogWarning("Callback from indexer. Id:{Id}. State from indexer:{State}", indexerId, indexerState);
+                return new BadRequestResult();
+            }
+            if (!string.Equals(state, "Processed", StringComparison.OrdinalIgnoreCase))
+            {
+                logger.LogInformation("Video Indexer callback for {VideoId} with state {State}.", videoId, state);
                 return new OkResult();
             }
 
-            var videoIndexerResult = await _videoIndexerClient.GetIndexerInsights(indexerId);
-            var searchIndexModel = TransformVideoIndexModelToSimplifiedStructure(videoIndexerResult, encodedVideoPath);
-            var searchIndexJson = JsonConvert.SerializeObject(searchIndexModel);
-
-            await WriteTransformedIndexerResultIntoBlob(binder, indexerId, searchIndexJson);
-
-            return new OkResult();
-        }
-
-        private static async Task WriteTransformedIndexerResultIntoBlob(IBinder binder, StringValues indexerId, string indexerInsights)
-        {
-            var outputContainer = Environment.GetEnvironmentVariable(VideoIndexerAppSettings.MediaIndexerStorageContainerAppSetting);
-            using (var writer = await binder.BindAsync<TextWriter>(new BlobAttribute($"{outputContainer}/{indexerId}.json")))
+            try
             {
-                await writer.WriteAsync(indexerInsights);
-                await writer.FlushAsync();
+                var index = await videoIndexer.GetVideoIndexAsync(videoId, req.HttpContext.RequestAborted);
+                if (!string.Equals(index.State, "Processed", StringComparison.OrdinalIgnoreCase))
+                {
+                    logger.LogWarning("Ignoring callback for {VideoId}: the video state is {State}.", videoId, index.State);
+                    return new OkResult();
+                }
+
+                var insights = SimplifiedVideoInsights.FromIndex(index);
+                await blobStore.WriteInsightsAsync(videoId, BinaryData.FromObjectAsJson(insights, JsonSerializerOptions.Web), req.HttpContext.RequestAborted);
+                logger.LogInformation("Wrote simplified insights for {VideoId}.", videoId);
+                return new OkResult();
             }
-        }
-
-        /// <summary>
-        /// Flattens and simplifies the insights model.
-        /// </summary>
-        private static SimplifiedVideoInsights TransformVideoIndexModelToSimplifiedStructure(VideoIndexerResult indexerInsights, string encodedMetadataPath)
-        {
-            return new SimplifiedVideoInsights()
+            catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
-                Content = string.Join(" ", indexerInsights.Videos.SelectMany(video => (video.Insights.Transcript?.Select(transcript => transcript.Text)) ?? Enumerable.Empty<string>())),
-                Persons = indexerInsights.SummarizedInsights.Faces.Select(face => face.Name).ToArray(),
-                Organizations = Array.Empty<string>(),
-                Locations = indexerInsights.SummarizedInsights.NamedLocations.Select(x => x.Name).ToArray(), 
-                KeyPhrases = indexerInsights.SummarizedInsights.Keywords.Select(x => x.Name)
-                    .Union(indexerInsights.SummarizedInsights.Labels.Select(x => x.Name))
-                    .Union(indexerInsights.SummarizedInsights.Topics.Select(x => x.Name))
-                    .Union(indexerInsights.SummarizedInsights.Sentiments.Select(x => x.SentimentKey))
-                    .Union(indexerInsights.SummarizedInsights.Emotions.Select(x => x.Type))
-                    .ToArray(),
-                IndexedVideoId = indexerInsights.Id,
-                OriginalVideoEncodedMetadataPath = encodedMetadataPath,
-                OriginalVideoName = indexerInsights.Name,
-                ThumbnailId = indexerInsights.SummarizedInsights.ThumbnailId
-            };
+                logger.LogWarning("Video {VideoId} wasn't found in the Video Indexer account.", videoId);
+                return new NotFoundResult();
+            }
+            catch (Exception error) when (error is HttpRequestException or RequestFailedException or AuthenticationFailedException
+                or InvalidOperationException or JsonException)
+            {
+                logger.LogError("Couldn't process the Video Indexer callback for {VideoId}: {Message}", videoId, error.Message);
+                return new StatusCodeResult(StatusCodes.Status502BadGateway);
+            }
         }
     }
 }

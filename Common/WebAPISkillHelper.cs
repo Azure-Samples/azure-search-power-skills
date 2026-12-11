@@ -3,14 +3,10 @@
 
 using Microsoft.AspNetCore.Http;
 using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.IO;
-using System.Linq;
-using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Threading.Tasks;
 using System.Web;
 
@@ -18,21 +14,7 @@ namespace AzureCognitiveSearch.PowerSkills.Common
 {
     public static class WebApiSkillHelpers
     {
-        public static bool TestMode = false;
-        public static Func<HttpRequestMessage, HttpResponseMessage> TestWww;
-
-        public static IEnumerable<WebApiRequestRecord> GetRequestRecords(HttpRequest req)
-        {
-            string jsonRequest = new StreamReader(req.Body).ReadToEnd();
-            if(String.IsNullOrEmpty(jsonRequest))
-            {
-                return null;
-            }
-            WebApiSkillRequest docs = JsonConvert.DeserializeObject<WebApiSkillRequest>(jsonRequest);
-            return docs.Values;
-        }
-
-        // ASP.NET Core disallows synchronous body reads by default, so isolated-worker skills must use this overload.
+        // ASP.NET Core disallows synchronous body reads by default, so skills read the request body asynchronously.
         public static async Task<IEnumerable<WebApiRequestRecord>> GetRequestRecordsAsync(HttpRequest req)
         {
             string jsonRequest;
@@ -89,70 +71,6 @@ namespace AzureCognitiveSearch.PowerSkills.Common
             }
 
             return response;
-        }
-
-        public static async Task<IEnumerable<T>> FetchAsync<T>(string uri, string collectionPath)
-            => await FetchAsync<T>(uri, null, null, collectionPath, HttpMethod.Get);
-
-        public static async Task<IEnumerable<T>> FetchAsync<T>(string uri, string apiKeyHeader, string apiKey, string collectionPath)
-            => await FetchAsync<T>(uri, apiKeyHeader, apiKey, collectionPath, HttpMethod.Get);
-
-        public static async Task<IEnumerable<T>> FetchAsync<T>(
-            string uri,
-            string collectionPath,
-            HttpMethod method,
-            byte[] postBody = null,
-            string contentType = null)
-            => await FetchAsync<T>(uri, null, null, collectionPath, method, postBody, contentType);
-
-        public static async Task<IEnumerable<T>> FetchAsync<T>(
-            string uri,
-            string apiKeyHeader,
-            string apiKey,
-            string collectionPath,
-            HttpMethod method,
-            byte[] postBody = null,
-            string contentType = null)
-        {
-            using (var client = new HttpClient())
-            using (var request = new HttpRequestMessage())
-            {
-                request.Method = method;
-                request.RequestUri = new Uri(uri);
-                if (postBody != null)
-                {
-                    request.Content = new ByteArrayContent(postBody);
-                }
-                if (contentType != null)
-                {
-                    request.Content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
-                }
-                if (apiKeyHeader != null)
-                {
-                    request.Headers.Add(apiKeyHeader, apiKey);
-                }
-
-                using (HttpResponseMessage response = TestMode ? TestWww(request) : await client.SendAsync(request))
-                {
-                    string responseBody = await response.Content.ReadAsStringAsync();
-                    JObject responseObject = JObject.Parse(responseBody);
-
-                    if (!response.IsSuccessStatusCode)
-                    {
-                        throw new HttpRequestException($"The remote service {uri} responded with a {response.StatusCode} error code: {responseObject["message"]?.ToObject<string>()}");
-                    }
-
-                    if (responseObject == null || !(responseObject.SelectToken(collectionPath) is JToken resultsToken))
-                    {
-                        return Array.Empty<T>();
-                    }
-                    return resultsToken switch
-                    {
-                        JArray array => array.Children().Select(token => token.ToObject<T>()).ToList(),
-                        _ => new T[] { resultsToken.ToObject<T>() }
-                    };
-                }
-            }
         }
 
         public static string CombineSasTokenWithUri(string uri, string sasToken)

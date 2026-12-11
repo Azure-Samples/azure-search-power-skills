@@ -6,61 +6,91 @@ products:
 - azure
 - azure-cognitive-search
 - ai-services
-name: Text Analytics for Health Custom Skill for AI Search
-description: This custom skill utilizes the Text Analytics for Health API to identify healthcare entities and relations.
+name: Text Analytics for health custom skill for Foundry IQ (Azure AI Search)
+description: This custom skill uses Text Analytics for health in Azure Language to identify healthcare entities and relations.
 azureDeploy: https://raw.githubusercontent.com/Azure-Samples/azure-search-power-skills/main/Text/TextAnalyticsForHealth/azuredeploy.json
 ---
 
 # TextAnalyticsForHealth
 
-This custom skill utilizes the Text Analytics for Health API to identify healthcare entities and relations. You can learn more about how the Text Analytics for Health API works by reading their [docs](https://docs.microsoft.com/en-us/azure/cognitive-services/text-analytics/).
+This custom skill uses [Text Analytics for health](https://learn.microsoft.com/azure/ai-services/language-service/text-analytics-for-health/overview) in Azure Language to extract healthcare entities, assertions, linked data sources, and relations from text in a Foundry IQ (Azure AI Search) enrichment pipeline.
+
+The function calls Azure Language with Microsoft Entra ID authentication through its system-assigned managed identity. It doesn't use a Language resource key.
+
+> [!NOTE]
+> Earlier versions of this sample used a `TEXT_ANALYTICS_API_KEY` setting, and their ARM template created a keyed Language resource. This version is keyless and doesn't create the Language resource. Also, `relationType` is now a string such as `"DosageOfMedication"` instead of an empty object, and assertion values use the service's camelCase values, such as `"negative"`.
 
 ## Requirements
 
-In addition to the common requirements described in [the root `README.md` file](../../README.md), this function requires access to a [Text Analytics](https://docs.microsoft.com/en-us/azure/cognitive-services/text-analytics/) service.
-If deploying through the ARM Template below, a Text Analytics Account will be created for you.
+- .NET 10 and Azure Functions v4 isolated worker. See the [Hello World requirements](../../Template/HelloWorld/README.md#requirements) for tooling and local setup.
+- An [Azure Language resource](https://learn.microsoft.com/azure/ai-services/language-service/overview) with a **custom subdomain** endpoint, such as `https://<resource-name>.cognitiveservices.azure.com/`. Microsoft Entra authentication doesn't work with regional endpoints. You can [disable local (key) authentication](https://learn.microsoft.com/azure/ai-services/disable-local-auth) on the resource.
+- Permission to assign Azure roles on the Language resource.
 
 ## Settings
 
-This function requires `TEXT_ANALYTICS_API_ENDPOINT` and `TEXT_ANALYTICS_API_KEY` to be set in the settings.This is set automatically when deploying from the ARM Template.
-If running locally, this can be set in your project's debug environment variables (go to project properties, in the debug tab). This ensures your key won't be accidentally checked in with your code.
-If running in an Azure function, this can be set in the application settings.
+Set these function app settings. For local development, set them under `Values` in `local.settings.json`, sign in with `az login`, and grant your development identity the same role as the deployed function.
+
+| Setting | Value |
+|---|---|
+| `TEXT_ANALYTICS_API_ENDPOINT` | Custom subdomain endpoint of the Language resource, for example `https://<resource-name>.cognitiveservices.azure.com/`. |
 
 ## Deployment
 
-[![Deploy to Azure](https://azuredeploy.net/deploybutton.svg)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure-Samples%2Fazure-search-power-skills%2Fmain%2FText%2FTextAnalyticsForHealth%2Fazuredeploy.json)
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure-Samples%2Fazure-search-power-skills%2Fmain%2FText%2FTextAnalyticsForHealth%2Fazuredeploy.json)
 
-## Sample Input:
+1. Deploy the Flex Consumption infrastructure. The template creates the function app and its host storage, but doesn't create or grant access to a Language resource.
+2. Grant the function app's system-assigned identity the **Cognitive Services Language Reader** role on the Language resource:
+
+   ```bash
+   az role assignment create \
+     --assignee <function-app-principal-id> \
+     --role "Cognitive Services Language Reader" \
+     --scope <language-resource-id>
+   ```
+
+3. Configure the [app settings](#settings), then publish the code from this directory. Use the `functionAppName` deployment output:
+
+   ```bash
+   func azure functionapp publish <function-app-name>
+   ```
+
+4. Call `/api/TextAnalyticsForHealth` with a function key and the sample request below.
+
+Role assignments can take a few minutes to take effect. Until then, the skill returns a `401` or `403` status in the record error.
+
+## Inputs and request headers
+
+Each record accepts `text` (required) and `languageCode` (optional). Records in a request are analyzed in parallel, one Text Analytics for health job per record. Text longer than 125,000 text elements is truncated and the record gets a warning.
+
+| Header | Description | Default |
+|---|---|---|
+| `timeout` | Seconds the function can spend before it returns. The function stops waiting 5 seconds before this value, and records that haven't finished get an error. The effective wait is capped at 225 seconds. | `230` |
+| `defaultLanguageCode` | Language used for records that don't provide `languageCode`. | `en` |
+
+The `timeout` header differs from the skill's `timeout` property. If a call exceeds the skill's `timeout`, the indexer drops the whole response. The header makes the function return partial results before that happens, so set it to the skill `timeout` or lower.
+
+## Sample input
 
 ```json
 {
     "values": [
         {
-            "recordId": "foobar2",
-            "data":
-            {
-                "text": "100mg Ibuprofen"
-            }
-        },
-        {
-            "recordId": "foo1",
-            "data":
-            {
-                "text": "200mg Tylenol",
-                "languageCode": "en"
-            }
+            "recordId": "record1",
+            "data": { "text": "Patient was prescribed 100mg ibuprofen twice daily. No signs of fever." }
         }
     ]
 }
 ```
 
-## Sample Output:
+## Sample output
+
+The response can contain many entities and data-source entries. This excerpt shows the `100mg` dosage entity from a successful analysis; the full response also includes the medication, frequency, symptom, and relation results.
 
 ```json
 {
     "values": [
         {
-            "recordId": "foobar2",
+            "recordId": "health1",
             "data": {
                 "status": "succeeded",
                 "entities": [
@@ -68,111 +98,56 @@ If running in an Azure function, this can be set in the application settings.
                         "text": "100mg",
                         "category": "Dosage",
                         "subCategory": null,
-                        "confidenceScore": 1.0,
-                        "offset": 0,
+                        "confidenceScore": 1,
+                        "offset": 23,
                         "length": 5,
-                        "dataSources": [],
+                        "normalizedText": null,
                         "assertion": null,
-                        "normalizedText": null
-                    },
-                    {
-                        "text": "Ibuprofen",
-                        "category": "MedicationName",
-                        "subCategory": null,
-                        "confidenceScore": 1.0,
-                        "offset": 6,
-                        "length": 9,
-                        "dataSources": [],
-                        "assertion": null,
-                        "normalizedText": null
-                    }
-                ],
-                "relations": [
-                    {
-                        "relationType": {},
-                        "roles": [
-                            {
-                                "entity": {
-                                    "text": "100mg",
-                                    "category": "Dosage",
-                                    "subCategory": null,
-                                    "confidenceScore": 1.0,
-                                    "offset": 0,
-                                    "length": 5,
-                                    "dataSources": [],
-                                    "assertion": null,
-                                    "normalizedText": null
-                                },
-                                "name": "Dosage"
-                            },
-                            {
-                                "entity": {
-                                    "text": "Ibuprofen",
-                                    "category": "MedicationName",
-                                    "subCategory": null,
-                                    "confidenceScore": 1.0,
-                                    "offset": 6,
-                                    "length": 9,
-                                    "dataSources": [],
-                                    "assertion": null,
-                                    "normalizedText": null
-                                },
-                                "name": "Medication"
-                            }
-                        ]
+                        "dataSources": []
                     }
                 ]
             },
-            "warnings": [],
-            "errors": []
-        },
-        {...}
+            "errors": [],
+            "warnings": []
+        }
     ]
 }
 ```
 
-## Sample Skillset Integration
+## Sample skillset integration
 
-In order to use this skill in a AI search pipeline, you'll need to add a skill definition to your skillset. **If you deploy using the ARM template you can copy the URI from the output of the template.**  
-The skill also accepts options which can be sent as headers in the request.
-
-| Header Name | Description | Default |
-| ----------- | ----------- | ------- |
-| `timeout` | Allows you to set a timeout (in seconds) which will cause the skill to return early, so it doesn't timeout in the AI Search Pipeline. | `230` |
-| `defaultLanguageCode` | Allows you to set a default language across all documents in case a language is not provided in the input | `en` |
-
-**It is important to note** the difference between the timeout option in the header, and the timeout option/behavior when defining a skillset. If a request to a web skill takes longer than the timeout defined in the skillset, it will simply drop the request and move on. With the timeout header option, it allows users to define how long the function should wait before it returns the results it has so far, and returns errors for the documents it has not yet gotten to or not yet received results on.
-
-Here's a sample skill definition for this example (inputs and outputs should be updated to reflect your particular scenario and skillset environment):
+Add a custom Web API skill to your Foundry IQ skillset. Inputs and outputs should reflect your enrichment tree. The function key authenticates calls to the function, not to Azure Language.
 
 ```json
 {
     "@odata.type": "#Microsoft.Skills.Custom.WebApiSkill",
-    "description": "Our new Text Analytics For Health Custom Skill",
+    "name": "textanalyticsforhealth",
+    "description": "Text Analytics for health",
+    "uri": "[AzureFunctionEndpointUrl]/api/TextAnalyticsForHealth",
+    "httpHeaders": {
+        "x-functions-key": "[FunctionKey]",
+        "timeout": "220",
+        "defaultLanguageCode": "en"
+    },
+    "httpMethod": "POST",
+    "timeout": "PT230S",
     "context": "/document",
-    "uri": "[AzureFunctionEndpointUrl]/api/TextAnalyticsForHealth?code=[AzureFunctionDefaultHostKey]",
     "batchSize": 1,
-    "timeout" : "PT3M50S",
     "inputs": [
         {
             "name": "text",
-            "source": "/document/content",
-            "sourceContext": null
+            "source": "/document/content"
         }
     ],
     "outputs": [
         {
             "name": "entities",
-            "targetName": "entities"
+            "targetName": "healthEntities"
         },
         {
             "name": "relations",
-            "targetName": "relations"
-        },
-    ],
-    "httpHeaders": {
-        "timeout" : "220",
-        "defaultLanguageCode" : "en"
-    }
+            "targetName": "healthRelations"
+        }
+    ]
 }
 ```

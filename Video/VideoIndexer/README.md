@@ -5,61 +5,85 @@ languages:
 products:
 - azure
 - azure-cognitive-search
+- azure-video-indexer
 azureDeploy: https://raw.githubusercontent.com/Azure-Samples/azure-search-power-skills/main/Video/VideoIndexer/azuredeploy.json
-name: "Sample skill for enabling video indexing"
-description: "This custom skill will invoke the Azure Video Indexer, placing a simplified insights model back into Blob Storage. You can then trigger another indexer to merge the insights back into your main search index."
+name: Video Indexer sample skill for Foundry IQ (Azure AI Search)
+description: "This custom skill submits videos to Azure AI Video Indexer and writes a simplified insights document to Blob Storage, which a second indexer can merge into your Foundry IQ index."
 ---
 
 # Video Indexer
 
-This custom skill will invoke the [Azure Video Indexer](https://docs.microsoft.com/en-us/azure/media-services/video-indexer/), placing a simplified insights model back into Blob Storage. You can then trigger another indexer to merge the insights back into your main search index.
+This custom skill submits videos from Blob Storage to [Azure AI Video Indexer](https://learn.microsoft.com/azure/azure-video-indexer/video-indexer-overview). When Video Indexer finishes, a callback function writes a simplified insights document to a blob container. A second indexer then merges those insights into your Foundry IQ (Azure AI Search) index.
+
+The function app is secretless:
+
+- It gets Video Indexer access tokens from Azure Resource Manager ([Generate Access Token](https://learn.microsoft.com/rest/api/videoindexer/generate/access-token), `2025-04-01`) with its system-assigned managed identity. It doesn't use a Video Indexer API key.
+- It gives Video Indexer a one-hour, read-only [user delegation SAS](https://learn.microsoft.com/rest/api/storageservices/create-user-delegation-sas) for each video. It doesn't use a storage account key or connection string.
+- It writes insights to Blob Storage with its managed identity.
+
+> [!NOTE]
+> Earlier versions of this sample used a classic Video Indexer account key, a storage connection string, and a callback function key in the `MediaIndexer_*` app settings. Classic Video Indexer accounts are retired, so this version requires an ARM-based account. Other breaking changes:
+>
+> - The `metadata_storage_path` input is the raw blob URL from the enrichment tree, not a Base64-encoded value.
+> - The insights document has `originalVideoPath` (the raw blob URL) instead of `originalVideoEncodedMetadataPath`. Apply the `base64Encode` mapping function in the insights indexer, as shown in [Index the insights](#index-the-insights).
+> - `organizations` now contains the brands that Video Indexer detects, and `persons` excludes unrecognized faces such as `Unknown #1`.
+
+## How it works
+
+1. The `video-indexer` skill validates that each video URL is in the container set by `VIDEO_CONTAINER_URL`, signs a read-only URL, and uploads the video to Video Indexer. The raw blob URL is stored as the video's external ID. The skill returns the Video Indexer `videoId`.
+2. Video Indexer downloads and indexes the video asynchronously, then calls `video-indexer-callback`.
+3. The callback reads the video index from Video Indexer, simplifies it, and writes `<videoId>.json` to the container set by `INSIGHTS_CONTAINER_URL`.
+
+The callback endpoint is anonymous, so no function key is stored in Video Indexer or in app settings. It uses the request only as a notification: it validates the video ID, then reads the state, name, and original path from your own Video Indexer account. A caller can't inject content, and at most can cause an existing video's insights to be rewritten.
 
 ## Requirements
 
-This skill requires a Video Indexer account, and key to function.
+- .NET 10 and Azure Functions v4 isolated worker. See the [Hello World requirements](../../Template/HelloWorld/README.md#requirements) for tooling and local setup.
+- An [ARM-based Azure AI Video Indexer account](https://learn.microsoft.com/azure/azure-video-indexer/create-account-portal).
+- A storage account with a container for videos and a container for insights. The containers can be in the same account.
+- Permission to assign Azure roles on the Video Indexer account and the storage account.
 
 ## Settings
 
-This function requires the following application settings.
+Set these function app settings. For local development, set them under `Values` in `local.settings.json`, sign in with `az login`, and grant your development identity the same roles as the deployed function.
 
-| Setting Name | Description |
-| ---- | --- |
-| MediaIndexer_AccountId | Azure Video Indexer Account Id |
-| MediaIndexer_Location | Azure Video Indexer Account location, e.g. trial |
-| MediaIndexer_AccountKey | Azure Video Indexer Account key |
-| MediaIndexer_StorageConnectionString | Azure Storage Connection string pointing to a blob store to store simplified Video Indexer results |
-| MediaIndexer_StorageContainer | Name of the container to place the simplified Video Indexer results |
-| MediaIndexer_CallbackFunctionCode | Azure Function code enabling the Video Indexer to invoke the callback function |
-
-To get started with video indexer and to get the necessary AccountId and AccountKey, you can follow this [tutorial](https://docs.microsoft.com/azure/media-services/video-indexer/video-indexer-use-apis).
+| Setting | Value |
+|---|---|
+| `VIDEO_INDEXER_RESOURCE_ID` | Azure resource ID of the Video Indexer account, for example `/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.VideoIndexer/accounts/<name>`. The function reads the account ID and location from it. |
+| `VIDEO_CONTAINER_URL` | URL of the blob container that holds the videos, for example `https://<account>.blob.core.windows.net/videos`. The skill only signs URLs for blobs in this container. |
+| `INSIGHTS_CONTAINER_URL` | URL of the blob container for the simplified insights, for example `https://<account>.blob.core.windows.net/video-insights`. |
+| `VIDEO_INDEXER_CALLBACK_URL` | Optional. Defaults to `https://<WEBSITE_HOSTNAME>/api/video-indexer-callback` in Azure. When it's empty locally, videos are indexed but no callback is sent. |
 
 ## Deployment
 
-[![Deploy to Azure](https://azuredeploy.net/deploybutton.svg)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure-Samples%2Fazure-search-power-skills%2Fmain%2FVideo%2FVideoIndexer%2Fazuredeploy.json)
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure-Samples%2Fazure-search-power-skills%2Fmain%2FVideo%2FVideoIndexer%2Fazuredeploy.json)
 
-## Video Indexer
+1. Deploy the Flex Consumption infrastructure. The template creates the function app and its host storage, but doesn't create or grant access to Video Indexer or your video storage.
+2. Grant the function app's system-assigned identity these roles:
 
-### Sample Input:
+   | Role | Scope | Why |
+   |---|---|---|
+   | **Contributor** | Video Indexer account | Generate Video Indexer access tokens through Azure Resource Manager. |
+   | **Storage Blob Delegator** | Storage account that holds the videos | Get a user delegation key to sign read URLs. |
+   | **Storage Blob Data Reader** | Video container | A user delegation SAS can't grant more access than its signer has. |
+   | **Storage Blob Data Contributor** | Insights container | Write the simplified insights. |
 
-```json
-{
-    "values": [
-        {
-            "recordId": "r1",
-            "data":
-            {
-              "metadata_storage_path": "<SAFE-BASE64-ENCODED-PATH-TO-VIDEO>",
-              "metadata_storage_name": "<VIDEO-NAME>"
-            }
-        }
-    ]
-}
-```
+   ```bash
+   az role assignment create --assignee <function-app-principal-id> --role "Contributor" --scope <video-indexer-resource-id>
+   az role assignment create --assignee <function-app-principal-id> --role "Storage Blob Delegator" --scope <storage-account-resource-id>
+   az role assignment create --assignee <function-app-principal-id> --role "Storage Blob Data Reader" --scope <storage-account-resource-id>/blobServices/default/containers/<video-container>
+   az role assignment create --assignee <function-app-principal-id> --role "Storage Blob Data Contributor" --scope <storage-account-resource-id>/blobServices/default/containers/<insights-container>
+   ```
 
-### Sample Output:
+3. Configure the [app settings](#settings), then publish the code from this directory. Use the `functionAppName` deployment output:
 
-VIdeo Indexing is an asynchronous process. When the skill runs the results of the process are not available. This skill outputs a single property ```videoId``` which is the Id of the video inside Video Indexer.
-The insights from your video will be placed into another blob container when the Video Indexer has finished. This is described in the next section.
+   ```bash
+   func azure functionapp publish <function-app-name>
+   ```
+
+Role assignments can take a few minutes to take effect. Until then, the skill returns a `401` or `403` status in the record error.
+
+## Sample input
 
 ```json
 {
@@ -67,7 +91,25 @@ The insights from your video will be placed into another blob container when the
         {
             "recordId": "r1",
             "data": {
-              "videoId": "A235234"
+                "metadata_storage_path": "https://<account>.blob.core.windows.net/videos/sample.mp4",
+                "metadata_storage_name": "sample.mp4"
+            }
+        }
+    ]
+}
+```
+
+## Sample output
+
+Video indexing is asynchronous, so the skill only returns the Video Indexer ID of the video. The insights are written to the insights container later.
+
+```json
+{
+    "values": [
+        {
+            "recordId": "r1",
+            "data": {
+                "videoId": "VIDEO_ID_PLACEHOLDER"
             },
             "errors": [],
             "warnings": []
@@ -76,117 +118,104 @@ The insights from your video will be placed into another blob container when the
 }
 ```
 
-### Sample Insights Blob Output
+## Sample insights blob
 
-When the Video Indexer processer completes it executes a callback function which was supplied to it in the original skill. The callback function retrieves the Video Indexer insights (that describes the video as a time series), and flattens it into a simpler structure that can be easily merged into existing indexes. For more information on the Video Indexer insights see [here](https://api-portal.videoindexer.ai/api-details#api=Operations&operation=Get-Video-Index).
+The callback flattens the [video index](https://learn.microsoft.com/azure/azure-video-indexer/video-indexer-output-json-v2) into this structure:
+
+The callback writes a JSON object with this structure. The values depend on the video being indexed:
 
 ```json
 {
-    "content": "This is a transcript of the video",
-    "keyPhrases": [
-        "outdoor",
-        "vehicle",
-        "land vehicle",
-        "car",
-        "wheel"
-    ],
-    "organizations": [],
-    "persons": [
-      "Fred Fibnar"
-    ],
-    "locations": [
-      "Perth",
-      "Australia"
-    ],
-    "indexedVideoId": "e11cad2313",
-    "thumbnailId": "650d162b-e2bd-47d6-a11c-7b36a093fe2d",
-    "originalVideoEncodedMetadataPath": "<safe-base64-encoded-path>",
-    "originalVideoName": "<original-name>"
+    "content": "A transcript of the video.",
+    "keyPhrases": ["example topic", "positive"],
+    "organizations": ["Example organization"],
+    "persons": ["Example person"],
+    "locations": ["Example location"],
+    "indexedVideoId": "<video-id>",
+    "thumbnailId": "<thumbnail-id>",
+    "originalVideoPath": "https://<account>.blob.core.windows.net/videos/sample.mp4",
+    "originalVideoName": "sample.mp4"
 }
-
 ```
 
-## Sample Skillset Integration
+| Property | Description |
+|---|---|
+| `originalVideoPath` | Raw blob URL of the original video. Base64-encode it to match the key of an index built by the blob indexer. |
+| `originalVideoName` | Name of the original video. |
+| `indexedVideoId` | ID of the video in Video Indexer. Use it to call Video Indexer APIs for playback or detailed insights. |
+| `thumbnailId` | ID of the summary thumbnail in Video Indexer. |
+| `content` | Full transcript of the video. |
+| `keyPhrases` | Keywords, labels, topics, sentiments, and emotions. |
+| `organizations` | Detected brands. |
+| `persons` | Named people and recognized faces. |
+| `locations` | Named locations. |
 
-In order to use this skill in a cognitive search pipeline, you'll need to add a skill definition to your skillset.
-Here's a sample skill definition for this example (inputs and outputs should be updated to reflect your particular scenario and skillset environment):
+## Sample skillset integration
+
+Add a custom Web API skill to the skillset of the indexer that reads your videos. Set the indexer's `dataToExtract` to `storageMetadata` so it doesn't try to crack the video files. The function key authenticates calls to the skill, not to Video Indexer.
 
 ```json
 {
     "@odata.type": "#Microsoft.Skills.Custom.WebApiSkill",
     "name": "videoIndexer",
     "description": "Video Indexer",
-    "uri": "[AzureFunctionEndpointUrl]/api/video-indexer?code=[AzureFunctionDefaultHostKey]",
+    "uri": "[AzureFunctionEndpointUrl]/api/video-indexer",
+    "httpHeaders": { "x-functions-key": "[FunctionKey]" },
+    "httpMethod": "POST",
+    "timeout": "PT90S",
     "batchSize": 1,
     "context": "/document",
     "inputs": [
-      {
-        "name": "metadata_storage_path",
-        "source": "/document/metadata_storage_path"
-      },
-      {
-        "name": "metadata_storage_name",
-        "source": "/document/metadata_storage_name"
-      }
+        {
+            "name": "metadata_storage_path",
+            "source": "/document/metadata_storage_path"
+        },
+        {
+            "name": "metadata_storage_name",
+            "source": "/document/metadata_storage_name"
+        }
     ],
     "outputs": [
+        {
+            "name": "videoId",
+            "targetName": "videoId"
+        }
     ]
 }
 ```
 
-## Indexing the output of the Video Indexer
+Every run of the skill submits the video to Video Indexer again. Blob indexers only process new and changed blobs, but resetting the indexer resubmits every video.
 
-Finally, you will need an indexer that indexes the contents of the container where simplified insights are placed. Here's an example of that. Notice how in this example we map the ```originalVideoEncodedMetadataPath``` and ```originalVideoName``` which identify the original video index item. 
+## Index the insights
 
-> NOTE: By default, this skill will output the video contents to the storage account deployed as part of this ARM template so you may need to create a new data source as well.
-
-| Blob Json Property | Description |
-| ---- | ---- |
-| originalVideoEncodedMetadataPath | Safe Base 64 encoded path of the original video. This is often used as the primary key in the search index |
-| originalVideoName | Name of the original video |
-| indexedVideoId | Id of the video in the video indexer. This is used to call REST Apis enabling playback / insight retrieval from the Video Indexer |
-| thumbnailId | Id of the summary thumbnail from the video indexer. This can be used to display a sample image on your search results screen |
-| content | Contains the full transcript of the video |
-| keyPhrases | Array of all keywords, labels, topics, sentiments and emotions from the video |
-| keyPhrases | Array of all keywords, labels, topics, sentiments and emotions from the video |
-| persons | Array of all identified people from the video |
-| locations | Array of all identified locations from the video |
+Create a second indexer that reads the insights container with JSON parsing and merges into the same index. The `base64Encode` mapping on `originalVideoPath` produces the same key that the blob indexer generated for the video.
 
 ```json
 {
-  "name": "video-insights-indexer",
-  "description": null,
-  "dataSourceName": "<data-source-for-simplified-insights-container>",
-  "skillsetName": null,
-  "targetIndexName": "<original-index-you-want-to-merge-insights-into>",
-  "parameters": {
-    "configuration": {
-      "parsingMode": "json"
-    }
-  },
-  "fieldMappings": [
-    {
-      "sourceFieldName": "originalVideoEncodedMetadataPath",
-      "targetFieldName": "metadata_storage_path",
-      "mappingFunction": null
+    "name": "video-insights-indexer",
+    "dataSourceName": "<data-source-for-insights-container>",
+    "targetIndexName": "<index-that-holds-the-videos>",
+    "parameters": {
+        "configuration": {
+            "parsingMode": "json"
+        }
     },
-    {
-      "sourceFieldName": "originalVideoName",
-      "targetFieldName": "metadata_storage_name",
-      "mappingFunction": null
-    },
-    {
-      "sourceFieldName": "indexedVideoId",
-      "targetFieldName": "indexed_video_id",
-      "mappingFunction": null
-    },
-    {
-      "sourceFieldName": "thumbnailId",
-      "targetFieldName": "indexed_video_thumbnail_id",
-      "mappingFunction": null
-    }
-  ],
-  "outputFieldMappings": []
+    "fieldMappings": [
+        {
+            "sourceFieldName": "originalVideoPath",
+            "targetFieldName": "<key-field>",
+            "mappingFunction": { "name": "base64Encode" }
+        },
+        {
+            "sourceFieldName": "indexedVideoId",
+            "targetFieldName": "indexed_video_id"
+        },
+        {
+            "sourceFieldName": "thumbnailId",
+            "targetFieldName": "indexed_video_thumbnail_id"
+        }
+    ]
 }
-
 ```
+
+Fields with the same name in the JSON and the index, such as `content`, `keyPhrases`, `persons`, and `locations`, are mapped automatically.

@@ -1,0 +1,10 @@
+{
+    "IsEncrypted": false,
+    "Values": {
+        "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+        "FUNCTIONS_WORKER_RUNTIME": "python",
+        "AZURE_OPENAI_ENDPOINT": "https://<resource-name>.openai.azure.com",
+        "AZURE_OPENAI_DEPLOYMENT": "gpt-6.2-sol",
+        "MAX_COMPLETION_TOKENS": "1024"
+    }
+}

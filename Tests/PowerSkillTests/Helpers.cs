@@ -1,6 +1,7 @@
-// Copyright (c) Microsoft. All rights reserved.  
+// Copyright (c) Microsoft. All rights reserved.
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.  
 
+using Azure.Core;
 using AzureCognitiveSearch.PowerSkills.Common;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -62,16 +63,6 @@ namespace AzureCognitiveSearch.PowerSkills.Tests
                 }
             }, _jsonSettings);
 
-        public static HttpResponseMessage RespondRequestWith(this HttpRequestMessage req, object responseBody)
-            => new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                RequestMessage = req,
-                Content = new StringContent(JsonConvert.SerializeObject(responseBody), Encoding.UTF8, "application/json")
-            };
-
-        public static T GetProperty<T>(this object obj, string propertyName) where T : class
-            => obj?.GetType()?.GetProperty(propertyName)?.GetValue(obj, null) as T;
-
         public static void AssertJsonEquals(string expectedJson, string actualJson, string message = null) =>
             AssertJsonEquals(JToken.Parse(expectedJson), JToken.Parse(actualJson), message);
 
@@ -79,5 +70,33 @@ namespace AzureCognitiveSearch.PowerSkills.Tests
             Assert.IsTrue(
                 JToken.DeepEquals(expected, actual),
                 $"Expected JSON to match. Expected: <{expected}>\nActual: <{actual}> {message}");
+    }
+
+    public sealed class FakeHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public List<HttpRequestMessage> Requests { get; } = new List<HttpRequestMessage>();
+
+        public static HttpResponseMessage Json(HttpStatusCode status, string json)
+            => new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request);
+            return Task.FromResult(respond(request));
+        }
+    }
+
+    public sealed class FakeTokenCredential : TokenCredential
+    {
+        public List<string[]> RequestedScopes { get; } = new List<string[]>();
+
+        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken)
+        {
+            RequestedScopes.Add(requestContext.Scopes);
+            return new AccessToken("fake-token", DateTimeOffset.UtcNow.AddHours(1));
+        }
+
+        public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken)
+            => new ValueTask<AccessToken>(GetToken(requestContext, cancellationToken));
     }
 }

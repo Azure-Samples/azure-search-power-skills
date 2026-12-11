@@ -8,16 +8,6 @@
     <AssemblyName>PowerSkillTests</AssemblyName>
   </PropertyGroup>
 
-  <!--
-    These skills still use the retired in-process model. Re-enable each folder, and add its
-    ProjectReference, as the skill is migrated to the isolated worker model.
-  -->
-  <ItemGroup>
-    <Compile Remove="GeoPointFromNameTests\**" />
-    <Compile Remove="TextAnalyticsForHealthTests\**" />
-    <Compile Remove="VideoTests\**" />
-  </ItemGroup>
-
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="MSTest" Version="4.5.3" />
@@ -25,10 +15,13 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Common\Common.csproj" />
+    <ProjectReference Include="..\..\Geo\GeoPointFromName\GeoPointFromName.csproj" />
     <ProjectReference Include="..\..\Template\HelloWorld\HelloWorld.csproj" />
     <ProjectReference Include="..\..\Text\Distinct\Distinct.csproj" />
+    <ProjectReference Include="..\..\Text\TextAnalyticsForHealth\TextAnalyticsForHealth.csproj" />
     <ProjectReference Include="..\..\Utils\DecryptBlobFile\DecryptBlobFile.csproj" />
     <ProjectReference Include="..\..\Utils\GetFileExtension\GetFileExtension.csproj" />
+    <ProjectReference Include="..\..\Video\VideoIndexer\VideoIndexer.csproj" />
   </ItemGroup>
 
 </Project>

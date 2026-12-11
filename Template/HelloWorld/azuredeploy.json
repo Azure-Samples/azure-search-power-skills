@@ -29,7 +29,24 @@
         "description": "Maximum number of instances the function app can scale out to."
       }
     },
-    "instanceMemoryMB": {
+    "functionsRuntimeName": {
+      "type": "string",
+      "defaultValue": "dotnet-isolated",
+      "allowedValues": [
+        "dotnet-isolated",
+        "python"
+      ],
+      "metadata": {
+        "description": "Language runtime of the function app. C# skills use dotnet-isolated."
+      }
+    },
+    "functionsRuntimeVersion": {
+      "type": "string",
+      "defaultValue": "10.0",
+      "metadata": {
+        "description": "Runtime version, such as 10.0 for dotnet-isolated or 3.13 for python."
+      }
+    },    "instanceMemoryMB": {
       "type": "int",
       "defaultValue": 2048,
       "allowedValues": [
@@ -174,8 +191,8 @@
             "instanceMemoryMB": "[parameters('instanceMemoryMB')]"
           },
           "runtime": {
-            "name": "dotnet-isolated",
-            "version": "10.0"
+            "name": "[parameters('functionsRuntimeName')]",
+            "version": "[parameters('functionsRuntimeVersion')]"
           }
         }
       },
