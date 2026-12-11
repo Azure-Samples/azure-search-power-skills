@@ -1,0 +1,32 @@
+{
+  "name": "custom-embedding-skillset",
+  "description": "Generate document embeddings with a Foundry-hosted Cohere model.",
+  "skills": [
+    {
+      "@odata.type": "#Microsoft.Skills.Custom.WebApiSkill",
+      "name": "embedding",
+      "description": "Call an embedding model using a custom Azure Function.",
+      "context": "/document",
+      "uri": "https://<function-app>.azurewebsites.net/api/embed",
+      "httpMethod": "POST",
+      "httpHeaders": {
+        "x-functions-key": "<function-key>"
+      },
+      "timeout": "PT1M30S",
+      "batchSize": 16,
+      "degreeOfParallelism": 1,
+      "inputs": [
+        {
+          "name": "text",
+          "source": "/document/content"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "vector",
+          "targetName": "content_vector"
+        }
+      ]
+    }
+  ]
+}

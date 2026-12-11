@@ -1,0 +1,147 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "resourcePrefix": {
+      "type": "string",
+      "defaultValue": "psembed",
+      "minLength": 3,
+      "maxLength": 10,
+      "metadata": {
+        "description": "Use lowercase letters and digits only."
+      }
+    },
+    "cohereEndpoint": {
+      "type": "string",
+      "metadata": {
+        "description": "Full Foundry HTTPS endpoint ending in /providers/cohere/v2/embed."
+      }
+    },
+    "cohereDeployment": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of an existing Cohere Embed v5 Fast, v5 Pro, or v4 deployment."
+      }
+    },
+    "dimensions": {
+      "type": "int",
+      "defaultValue": 1024,
+      "minValue": 1
+    },
+    "cohereApiVersion": {
+      "type": "string",
+      "defaultValue": "2024-05-01-preview"
+    }
+  },
+  "variables": {
+    "storageName": "[concat(parameters('resourcePrefix'), uniqueString(resourceGroup().id))]",
+    "appName": "[concat(parameters('resourcePrefix'), '-', uniqueString(resourceGroup().id))]",
+    "planName": "[concat(variables('appName'), '-plan')]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-05-01",
+      "name": "[variables('storageName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "StorageV2",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "properties": {
+        "supportsHttpsTrafficOnly": true,
+        "minimumTlsVersion": "TLS1_2",
+        "allowBlobPublicAccess": false
+      }
+    },
+    {
+      "type": "Microsoft.Web/serverfarms",
+      "apiVersion": "2023-12-01",
+      "name": "[variables('planName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "linux",
+      "sku": {
+        "name": "Y1",
+        "tier": "Dynamic"
+      },
+      "properties": {
+        "reserved": true
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites",
+      "apiVersion": "2023-12-01",
+      "name": "[variables('appName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "functionapp,linux",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]",
+        "[resourceId('Microsoft.Web/serverfarms', variables('planName'))]"
+      ],
+      "properties": {
+        "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', variables('planName'))]",
+        "httpsOnly": true,
+        "siteConfig": {
+          "linuxFxVersion": "Python|3.12",
+          "minTlsVersion": "1.2",
+          "ftpsState": "Disabled",
+          "appSettings": [
+            {
+              "name": "AzureWebJobsStorage",
+              "value": "[concat('DefaultEndpointsProtocol=https;AccountName=', variables('storageName'), ';AccountKey=', listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageName')), '2023-05-01').keys[0].value, ';EndpointSuffix=', environment().suffixes.storage)]"
+            },
+            {
+              "name": "FUNCTIONS_EXTENSION_VERSION",
+              "value": "~4"
+            },
+            {
+              "name": "FUNCTIONS_WORKER_RUNTIME",
+              "value": "python"
+            },
+            {
+              "name": "SCM_DO_BUILD_DURING_DEPLOYMENT",
+              "value": "true"
+            },
+            {
+              "name": "ENABLE_ORYX_BUILD",
+              "value": "true"
+            },
+            {
+              "name": "COHERE_ENDPOINT",
+              "value": "[parameters('cohereEndpoint')]"
+            },
+            {
+              "name": "COHERE_DEPLOYMENT",
+              "value": "[parameters('cohereDeployment')]"
+            },
+            {
+              "name": "COHERE_DIMENSIONS",
+              "value": "[string(parameters('dimensions'))]"
+            },
+            {
+              "name": "COHERE_API_VERSION",
+              "value": "[parameters('cohereApiVersion')]"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "functionAppName": {
+      "type": "string",
+      "value": "[variables('appName')]"
+    },
+    "functionPrincipalId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Web/sites', variables('appName')), '2023-12-01', 'Full').identity.principalId]"
+    },
+    "skillEndpoint": {
+      "type": "string",
+      "value": "[concat('https://', reference(resourceId('Microsoft.Web/sites', variables('appName')), '2023-12-01').defaultHostName, '/api/embed')]"
+    }
+  }
+}

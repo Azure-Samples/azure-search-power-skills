@@ -1,0 +1,24 @@
+@baseUrl = http://localhost:7071
+@functionKey = <function-key-required-in-Azure>
+
+### Generate document embeddings. Core Tools doesn't require a key locally.
+POST {{baseUrl}}/api/embed
+Content-Type: application/json
+x-functions-key: {{functionKey}}
+
+{
+  "values": [
+    {
+      "recordId": "1",
+      "data": {
+        "text": "Foundry IQ supports custom skills for document enrichment."
+      }
+    },
+    {
+      "recordId": "2",
+      "data": {
+        "text": "Cohere Embed generates vectors for semantic retrieval."
+      }
+    }
+  ]
+}

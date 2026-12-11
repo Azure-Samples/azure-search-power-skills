@@ -1,0 +1,12 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "FUNCTIONS_WORKER_RUNTIME": "python",
+    "AZURE_FUNCTIONS_ENVIRONMENT": "Development",
+    "COHERE_ENDPOINT": "https://<resource-name>.services.ai.azure.com/providers/cohere/v2/embed",
+    "COHERE_DEPLOYMENT": "<your-embed-v5-fast-deployment-name>",
+    "COHERE_DIMENSIONS": "1024",
+    "COHERE_API_VERSION": "2024-05-01-preview"
+  }
+}
