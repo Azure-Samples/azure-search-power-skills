@@ -2,7 +2,7 @@
 ![C#](https://img.shields.io/badge/language-C%23-brightgreen)
 
 > [!IMPORTANT]  
-> Azure AI Search is now Foundry IQ. Previously, as of November 15, 2023, Azure Cognitive Search was renamed to Azure AI Search.
+> As of November 17, 2026, Azure AI Search is named Foundry IQ (Azure AI Search). Azure Cognitive Search was renamed to Azure AI Search on November 15, 2023.
 
 # Foundry IQ (Azure AI Search) Custom Skills Samples (AI enrichment skillsets)
 
