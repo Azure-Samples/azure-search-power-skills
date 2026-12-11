@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+tests/
+local.settings.json
+local.settings.json.example
+api-test.http
+skillset.json
+azuredeploy.json
+README.md
+.git*
