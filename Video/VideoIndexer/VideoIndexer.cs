@@ -82,7 +82,7 @@ namespace AzureCognitiveSearch.PowerSkills.Video.VideoIndexer
                     logger.LogWarning("Blob Storage request failed: status {Status}, error code {ErrorCode}.", error.Status, error.ErrorCode);
                     output.Errors.Add(new WebApiErrorWarningContract
                     {
-                        Message = $"Couldn't create a read URL for the video (status {error.Status}, error code {error.ErrorCode}). Check the identity's Blob Storage role assignments."
+                        Message = $"A Blob Storage request failed (status {error.Status}, error code {error.ErrorCode}). Check the identity's role assignments on the video storage account and the callback state container."
                     });
                 }
                 catch (AuthenticationFailedException)

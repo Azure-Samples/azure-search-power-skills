@@ -40,6 +40,11 @@ namespace AzureCognitiveSearch.PowerSkills.Video.VideoIndexer
                     {
                         safeValue = RemoveCallbackToken(callbackUrl).AbsoluteUri;
                     }
+                    else if (string.Equals(parameter.Key, "videoUrl", StringComparison.OrdinalIgnoreCase)
+                        && Uri.TryCreate(value, UriKind.Absolute, out var videoUrl))
+                    {
+                        safeValue = new UriBuilder(videoUrl) { Query = string.Empty }.Uri.AbsoluteUri;
+                    }
                     safeUrl = QueryHelpers.AddQueryString(safeUrl, parameter.Key, safeValue);
                 }
             }
