@@ -1,270 +1,189 @@
-import azure.functions as func
+"""Chat completion custom skill for Foundry IQ (Azure AI Search).
+
+Calls a chat model deployed in Azure OpenAI or Microsoft Foundry through the OpenAI v1 API.
+The function authenticates with Microsoft Entra ID, so no model API key is stored in settings.
+"""
+
+import base64
+import binascii
 import json
 import logging
 import os
-import asyncio
-from azure.ai.inference.aio import ChatCompletionsClient
-from azure.core.credentials import AzureKeyCredential
-from typing import Dict, Any, List
-from dataclasses import dataclass
-from enum import Enum
-import base64
-import time
-import requests
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Callable
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
+import azure.functions as func
+import openai
+from azure.core.exceptions import ClientAuthenticationError
+from azure.identity import DefaultAzureCredential, ManagedIdentityCredential, get_bearer_token_provider
+
 logger = logging.getLogger(__name__)
 
-class ScenarioType(Enum):
-    SUMMARIZATION = "summarization"
-    ENTITY_RECOGNITION = "entity-recognition"
-    IMAGE_CAPTIONING = "image-captioning"
+TOKEN_SCOPE = "https://cognitiveservices.azure.com/.default"
+SCENARIOS = ("summarization", "entity-recognition", "image-captioning")
+MAX_CONCURRENCY = 8
+PROMPTS_PATH = Path(__file__).with_name("custom_prompts.json")
 
-@dataclass
-class ModelConfig:
-    temperature: float = 0.7
-    top_p: float = 0.95
-    max_tokens: int = 4096
-    timeout: int = 30  # seconds
+app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 
-class CustomSkillException(Exception):
-    def __init__(self, message: str, status_code: int = 500):
-        self.message = message
-        self.status_code = status_code
-        super().__init__(self.message)
 
-app = func.FunctionApp()
+class RecordError(Exception):
+    """A problem with one record that is reported in the record's errors."""
 
-def load_custom_prompts() -> Dict[str, str]:
-    """Load custom prompts from JSON file"""
+
+@lru_cache(maxsize=1)
+def get_credential():
+    # Azure sets IDENTITY_ENDPOINT when a managed identity is available.
+    if os.environ.get("IDENTITY_ENDPOINT"):
+        return ManagedIdentityCredential()
+    return DefaultAzureCredential()
+
+
+@lru_cache(maxsize=1)
+def get_client() -> openai.OpenAI:
+    endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT", "").strip().rstrip("/")
+    if not endpoint.startswith("https://"):
+        raise RuntimeError("AZURE_OPENAI_ENDPOINT must be the HTTPS endpoint of the Azure OpenAI or Foundry resource.")
+    timeout = float(os.environ.get("MODEL_TIMEOUT_SECONDS", "60"))
+    return openai.OpenAI(
+        base_url=f"{endpoint}/openai/v1/",
+        api_key=get_bearer_token_provider(get_credential(), TOKEN_SCOPE),
+        timeout=timeout,
+        max_retries=2,
+    )
+
+
+@lru_cache(maxsize=1)
+def load_prompts() -> dict[str, str]:
+    with PROMPTS_PATH.open(encoding="utf-8") as file:
+        return json.load(file)
+
+
+def build_messages(scenario: str, data: dict[str, Any], prompts: dict[str, str]) -> list[dict[str, Any]]:
+    if scenario in ("summarization", "entity-recognition"):
+        text = data.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise RecordError("Input 'text' is required.")
+        prompt_key = "summarize-default-system-prompt" if scenario == "summarization" else "entity-recognition-default-system-prompt"
+        return [
+            {"role": "system", "content": prompts[prompt_key]},
+            {"role": "user", "content": text},
+        ]
+
+    image = data.get("image")
+    if not isinstance(image, dict) or not isinstance(image.get("data"), str) or not isinstance(image.get("contentType", "image/jpeg"), str):
+        raise RecordError("Input 'image' must contain Base64 'data' and an optional string 'contentType'.")
+    image = {**image, "contentType": image.get("contentType", "image/jpeg")}
     try:
-        with open('custom_prompts.json', 'r') as file:
-            return json.load(file)
-    except Exception as e:
-        logger.error(f"Failed to load custom prompts: {e}")
-        raise CustomSkillException("Failed to load custom prompts", 500)
-
-def prepare_messages(request_body: Dict[str, Any], scenario: str, 
-                    custom_prompts: Dict[str, str]) -> List[Dict[str, Any]]:
-    """Prepare messages based on scenario"""
-    try:
-        if scenario == ScenarioType.SUMMARIZATION.value:
-            text = request_body.get("data", {}).get("text", "")
-            if not text:
-                raise CustomSkillException("Missing text for summarization", 400)
-            system_message = {
-            "role": "system",
-            "content": [
-                    {
-                        "type": "text",
-                        "text": custom_prompts.get("summarize-default-system-prompt")
-                    }
-                ]
-            }
-            user_message = {
+        base64.b64decode(image["data"], validate=True)
+    except (binascii.Error, ValueError):
+        raise RecordError("Input 'image.data' isn't valid Base64.") from None
+    return [
+        {"role": "system", "content": prompts["image-captioning-default-system-prompt"]},
+        {
             "role": "user",
             "content": [
-                    {
-                    "type": "text",
-                    "text": text
-                    }
-                ]
-            }
-            return [ system_message, user_message]
-            
-        elif scenario == ScenarioType.ENTITY_RECOGNITION.value:
-            text = request_body.get("data", {}).get("text", "")
-            if not text:
-                raise CustomSkillException("Missing text for entity recognition", 400)
-            system_message = {
-            "role": "system",
-            "content": [
-                    {
-                        "type": "text",
-                        "text": custom_prompts.get("entity-recognition-default-system-prompt")
-                    }
-                ]
-            }
-            user_message = {
-            "role": "user",
-            "content": [
-                    {
-                    "type": "text",
-                    "text": text
-                    }
-                ]
-            }
-            return [ system_message, user_message ]
-            
-        elif scenario == ScenarioType.IMAGE_CAPTIONING.value:
-            raw_image_data = request_body.get("data", {}).get("image", {})
-            if not raw_image_data:
-                raise CustomSkillException("Missing image data", 400)
-                
-            image_data = raw_image_data.get("data")
-            image_type = raw_image_data.get("contentType")
-            
-            if not image_data or not image_type:
-                raise CustomSkillException("Invalid image data format", 400)
-                
-            # Validate base64 content
-            try:
-                base64.b64decode(image_data)
-            except Exception:
-                raise CustomSkillException("Invalid base64 encoding", 400)
-                
-            image_base64encoded = f"data:{image_type};base64,{image_data}"
-            system_message = {
-            "role": "system",
-            "content": [
-                    {
-                        "type": "text",
-                        "text": custom_prompts.get("image-captioning-default-system-prompt")
-                    }
-                ]
-            }
-            return [
-                system_message,
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": image_base64encoded}
-                        },
-                        {
-                            "type": "text",
-                            "text": "I want you to describe this image in a few simple sentences. If there are people or places in the image that you recognize, please mention them."
-                        }
-                    ]
-                }
-            ]
+                {"type": "image_url", "image_url": {"url": f"data:{image['contentType']};base64,{image['data']}"}},
+                {"type": "text", "text": prompts["image-captioning-user-prompt"]},
+            ],
+        },
+    ]
+
+
+def complete(client: openai.OpenAI, scenario: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "model": os.environ.get("AZURE_OPENAI_DEPLOYMENT", ""),
+        "messages": messages,
+        "max_completion_tokens": int(os.environ.get("MAX_COMPLETION_TOKENS", "1024")),
+    }
+    if scenario == "entity-recognition":
+        options["response_format"] = {"type": "json_object"}
+    choices = client.chat.completions.create(**options).choices
+    if choices and choices[0].finish_reason == "length":
+        raise RecordError("The model response was truncated by the completion token limit.")
+    if choices and choices[0].finish_reason == "content_filter":
+        raise RecordError("The model response was blocked or truncated by content filtering.")
+    content = choices[0].message.content if choices else None
+    if not content or not content.strip():
+        raise RecordError("The model returned no visible content.")
+
+    if scenario == "summarization":
+        return {"generative-summary": content}
+    if scenario == "image-captioning":
+        return {"generative-caption": content}
+    try:
+        entities = json.loads(content).get("entities")
+    except (json.JSONDecodeError, AttributeError):
+        entities = None
+    if not isinstance(entities, list) or not all(isinstance(entity, str) for entity in entities):
+        raise RecordError("The model didn't return a JSON object with an 'entities' array of strings.")
+    return {"entities": entities}
+
+
+def describe_error(error: Exception) -> str:
+    # Never echo provider response bodies; they can include request content.
+    if isinstance(error, RecordError):
+        return str(error)
+    if isinstance(error, openai.RateLimitError):
+        return "The model deployment is rate limited (status 429). Retry later or increase the deployment quota."
+    if isinstance(error, openai.APITimeoutError):
+        return "The model request timed out."
+    if isinstance(error, openai.APIStatusError):
+        return f"The model request failed (status {error.status_code}). Check the endpoint, deployment name, and the identity's role assignment."
+    if isinstance(error, openai.APIConnectionError):
+        return "Couldn't connect to the model endpoint."
+    if isinstance(error, ClientAuthenticationError):
+        return "Couldn't get a Microsoft Entra token for the model endpoint."
+    if isinstance(error, RuntimeError):
+        return str(error)
+    return "Unexpected error while calling the model."
+
+
+def process_record(record: dict[str, Any], scenario: str, prompts: dict[str, str], client_factory: Callable[[], openai.OpenAI]) -> dict[str, Any]:
+    output: dict[str, Any] = {"recordId": record["recordId"], "data": {}, "errors": [], "warnings": []}
+    try:
+        output["data"] = complete(client_factory(), scenario, build_messages(scenario, record["data"], prompts))
+    except Exception as error:  # Each record reports its own failure.
+        if not isinstance(error, (RecordError, openai.OpenAIError, ClientAuthenticationError, RuntimeError)):
+            logger.exception("Unexpected error for record %s.", record["recordId"])
         else:
-            raise CustomSkillException(f"Unknown scenario: {scenario}", 400)
-            
-    except CustomSkillException:
-        raise
-    except Exception as e:
-        logger.error(f"Error preparing messages: {e}")
-        raise CustomSkillException(f"Failed to prepare messages: {str(e)}", 500)
+            logger.warning("Record %s failed: %s", record["recordId"], type(error).__name__)
+        output["errors"].append({"message": describe_error(error)})
+    return output
 
-def format_response(request_body: Dict[str, Any], response_text: str, 
-                   scenario: str) -> Dict[str, Any]:
-    """Format response based on scenario"""
+
+def handle_request(body: Any, scenario: str | None, client_factory: Callable[[], openai.OpenAI] = get_client) -> tuple[int, Any]:
+    if scenario not in SCENARIOS:
+        return 400, f"The 'scenario' header must be one of: {', '.join(SCENARIOS)}."
+    values = body.get("values") if isinstance(body, dict) else None
+    if not isinstance(values, list) or not all(
+        isinstance(record, dict) and isinstance(record.get("recordId"), str) and isinstance(record.get("data"), dict)
+        for record in values
+    ):
+        return 400, "The request body must contain a 'values' array of records with 'recordId' and 'data'."
+    if not values:
+        return 200, {"values": []}
+
+    prompts = load_prompts()
+    with ThreadPoolExecutor(max_workers=min(len(values), MAX_CONCURRENCY)) as executor:
+        results = list(executor.map(lambda record: process_record(record, scenario, prompts, client_factory), values))
+    return 200, {"values": results}
+
+
+@app.route(route="custom_skill", methods=["POST"])
+def custom_skill(req: func.HttpRequest) -> func.HttpResponse:
     try:
-        response_body = {
-            "recordId": request_body.get("recordId"),
-            "warnings": None,
-            "errors": [],
-            "data": {}
-        }
-        
-        if scenario == ScenarioType.SUMMARIZATION.value:
-            response_body["data"] = {"generative-summary": response_text}
-        elif scenario == ScenarioType.ENTITY_RECOGNITION.value:
-            entities = [entity.strip() for entity in response_text.strip('[]').split(',')]
-            response_body["data"] = {"entities": entities}
-        elif scenario == ScenarioType.IMAGE_CAPTIONING.value:
-            response_body["data"] = {"generative-caption": response_text}
-            
-        return response_body
-    except Exception as e:
-        logger.error(f"Error formatting response: {e}")
-        return {
-            "recordId": request_body.get("recordId"),
-            "errors": [str(e)],
-            "warnings": None,
-            "data": None
-        }
+        body = req.get_json()
+    except ValueError:
+        return func.HttpResponse("The request body must be valid JSON.", status_code=400)
+    status, result = handle_request(body, req.headers.get("scenario"))
+    if status != 200:
+        return func.HttpResponse(result, status_code=status)
+    return func.HttpResponse(json.dumps(result), mimetype="application/json")
 
-@app.function_name(name="AIStudioModelCatalogHealthCheck")
-@app.route(route="health", auth_level=func.AuthLevel.ANONYMOUS)
-async def health_check(req: func.HttpRequest) -> func.HttpResponse:
-    """Health check endpoint"""
-    response_body = {"status": "Healthy"}
-    return func.HttpResponse(json.dumps(response_body), mimetype="application/json")
 
-@app.function_name(name="AIStudioModelCatalogSkill")
-@app.route(route="custom_skill", auth_level=func.AuthLevel.ANONYMOUS)
-async def custom_skill(req: func.HttpRequest) -> func.HttpResponse:
-    """Main custom skill endpoint"""
-    start_time = time.time()
-    
-    try:
-        # Validate request
-        request_json = req.get_json()
-        scenario = req.headers.get("scenario")
-        if not scenario:
-            raise CustomSkillException("Missing scenario in headers", 400)
-            
-        input_values = request_json.get("values", [])
-        if not input_values:
-            raise CustomSkillException("Missing 'values' in request body", 400)
-
-        # Load prompts and create client
-        custom_prompts = load_custom_prompts()
-        config = ModelConfig()
-        
-        response_values = []
-        api_key = os.getenv("AZURE_INFERENCE_CREDENTIAL")
-        endpoint = os.getenv("AZURE_CHAT_COMPLETION_ENDPOINT")
-        headers = {
-        "Content-Type": "application/json",
-        "api-key": api_key,
-        "Authorization": f"Bearer {api_key}"
-        }
-        for request_body in input_values:
-            try:
-                messages = prepare_messages(request_body, scenario, custom_prompts)
-                request_payload = {
-                    "messages": messages,
-                    "temperature": config.temperature,
-                    "top_p": config.top_p,
-                    "max_tokens": config.max_tokens
-                }
-                # Call model with timeout
-                async with asyncio.timeout(config.timeout):
-                    vanilla_response = requests.post(endpoint, headers=headers, json=request_payload)
-                    vanilla_response.raise_for_status()  # Will raise an HTTPError if the HTTP request returned an unsuccessful status code
-                    vanilla_response_json = vanilla_response.json()
-                    response_text = vanilla_response_json['choices'][0]['message']['content']
-                # Format response
-                response_values.append(format_response(request_body, response_text, scenario))
-                
-            except asyncio.TimeoutError:
-                logger.error(f"Timeout processing record {request_body.get('recordId')}")
-                response_values.append({
-                    "recordId": request_body.get("recordId"),
-                    "errors": ["Request timeout"],
-                    "warnings": None,
-                    "data": None
-                })
-            except Exception as e:
-                logger.error(f"Error processing record {request_body.get('recordId')}: {e}")
-                response_values.append({
-                    "recordId": request_body.get("recordId"),
-                    "errors": [str(e)],
-                    "warnings": None,
-                    "data": None
-                })
-
-        # Log processing time
-        processing_time = time.time() - start_time
-        logger.info(f"Processed {len(input_values)} records in {processing_time:.2f} seconds")
-        
-        # Return response
-        return func.HttpResponse(
-            json.dumps({"values": response_values}),
-            mimetype="application/json"
-        )
-        
-    except CustomSkillException as e:
-        logger.error(f"Custom skill error: {e}")
-        return func.HttpResponse(str(e), status_code=e.status_code)
-    except json.JSONDecodeError:
-        logger.error("Invalid JSON in request body")
-        return func.HttpResponse("Invalid JSON in request body", status_code=400)
-    except Exception as e:
-        logger.error(f"Unexpected error: {e}")
-        return func.HttpResponse("Internal server error", status_code=500)
+@app.route(route="health", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def health(req: func.HttpRequest) -> func.HttpResponse:
+    return func.HttpResponse(json.dumps({"status": "Healthy"}), mimetype="application/json")

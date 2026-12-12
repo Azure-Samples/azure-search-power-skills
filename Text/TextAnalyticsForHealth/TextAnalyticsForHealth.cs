@@ -1,186 +1,129 @@
 // Copyright (c) Microsoft. All rights reserved.
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 
-using System;
-using System.IO;
-using System.Threading.Tasks;
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.Azure.WebJobs;
-using Microsoft.Azure.WebJobs.Extensions.Http;
+using System.Globalization;
+using Azure;
+using Azure.Identity;
+using AzureCognitiveSearch.PowerSkills.Common;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
-using System.Collections.Generic;
-using AzureCognitiveSearch.PowerSkills.Common;
-using Azure.AI.TextAnalytics;
-using Azure;
-using System.Globalization;
 
 namespace AzureCognitiveSearch.PowerSkills.Text.TextAnalyticsForHealth
 {
-    public static class TextAnalyticsForHealth
+    public class TextAnalyticsForHealth(HealthcareEntityAnalyzer analyzer, ILogger<TextAnalyticsForHealth> logger)
     {
-        public static readonly string textAnalyticsApiEndpointSetting = "TEXT_ANALYTICS_API_ENDPOINT";
-        public static readonly string textAnalyticsApiKeySetting = "TEXT_ANALYTICS_API_KEY";
-        private static readonly int defaultTimeout = 230;
-        private static readonly int maxTimeout = 230;
-        private static readonly int timeoutBuffer = 5;
-        private static readonly int maxCharLength = 5000;
+        private const string SkillName = "TextAnalyticsForHealth";
+        private const int MaxTimeoutSeconds = 230;
+        private const int TimeoutBufferSeconds = 5;
+        public const int MaxTextElements = 125_000;
 
-        [FunctionName("TextAnalyticsForHealth")]
-        public static async Task<IActionResult> Run(
-            [HttpTrigger(AuthorizationLevel.Function, "post", Route = null)] HttpRequest req,
-            ILogger log,
-            ExecutionContext executionContext)
+        [Function(SkillName)]
+        public async Task<IActionResult> Run(
+            [HttpTrigger(AuthorizationLevel.Function, "post")] HttpRequest req)
         {
-            string skillName = executionContext.FunctionName;
-            IEnumerable<WebApiRequestRecord> requestRecords = WebApiSkillHelpers.GetRequestRecords(req);
-            if (requestRecords == null)
+            IEnumerable<WebApiRequestRecord>? records;
+            try
             {
-                return new BadRequestObjectResult($"{skillName} - Invalid request record array.");
+                records = await WebApiSkillHelpers.GetRequestRecordsAsync(req);
+            }
+            catch (JsonException)
+            {
+                records = null;
+            }
+            if (records == null || records.Any(record => record == null))
+            {
+                logger.LogWarning("Invalid request record array.");
+                return new BadRequestObjectResult($"{SkillName} - Invalid request record array.");
             }
 
-            // Get Endpoint and access key from App Settings
-            string apiKey = Environment.GetEnvironmentVariable(textAnalyticsApiKeySetting, EnvironmentVariableTarget.Process);
-            string apiEndpoint = Environment.GetEnvironmentVariable(textAnalyticsApiEndpointSetting, EnvironmentVariableTarget.Process);
-            if (apiKey == null || apiEndpoint == null)
+            // Return before the skillset's own timeout so that completed records aren't lost.
+            if (!int.TryParse(req.Headers["timeout"].ToString(), out var timeoutSeconds))
             {
-                return new BadRequestObjectResult($"{skillName} - TextAnalyticsForHealth API key or Endpoint is missing. Make sure to set it in the Environment Variables.");
+                timeoutSeconds = MaxTimeoutSeconds;
             }
-            var client = new TextAnalyticsClient(new Uri(apiEndpoint), new AzureKeyCredential(apiKey));
+            timeoutSeconds = Math.Clamp(timeoutSeconds - TimeoutBufferSeconds, 1, MaxTimeoutSeconds - TimeoutBufferSeconds);
 
-            // Get a custom timeout from the header, if it exists. If not use the default timeout.
-            int timeout;
-            if (!int.TryParse(req.Headers["timeout"].ToString(), out timeout))
+            var defaultLanguage = req.Headers["defaultLanguageCode"].ToString();
+            if (string.IsNullOrWhiteSpace(defaultLanguage))
             {
-                timeout = defaultTimeout;
+                defaultLanguage = "en";
             }
-            timeout = Math.Clamp(timeout - timeoutBuffer, 1, maxTimeout - timeoutBuffer);
-            var timeoutMiliseconds = timeout * 1000;
-            var timeoutTask = Task.Delay(timeoutMiliseconds);
 
-            // Get a custom default language, if none is provided, use english
-            string defaultLanguage = req.Headers.ContainsKey("defaultLanguageCode")? req.Headers["defaultLanguageCode"].ToString(): "en";
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(req.HttpContext.RequestAborted);
+            timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
-            WebApiSkillResponse response = await WebApiSkillHelpers.ProcessRequestRecordsAsync(skillName, requestRecords,
-                async (inRecord, outRecord) => {
-                    if (timeoutTask.IsCompleted)
-                    {
-                        // The time limit for all the skills has been met
-                        outRecord.Errors.Add(new WebApiErrorWarningContract
-                        {
-                            Message = "TextAnalyticsForHealth Error: The Text Analysis Operation took too long to complete."
-                        });
-                        return outRecord;
-                    }
-
-                    // Prepare analysis operation input
-                    if (!inRecord.Data.ContainsKey("text"))
-                    {
-                        outRecord.Errors.Add(new WebApiErrorWarningContract
-                        {
-                            Message = "TextAnalyticsForHealth Error: The skill request did not contain 'text' in the input."
-                        });
-                        return outRecord;
-                    }
-                    var document = inRecord.Data["text"] as string;
-                    var language = inRecord.Data.ContainsKey("languageCode") ? inRecord.Data["languageCode"] as string : defaultLanguage;
-
-                    var docInfo = new StringInfo(document);
-                    if (docInfo.LengthInTextElements >= maxCharLength)
-                    {
-                        outRecord.Warnings.Add(new WebApiErrorWarningContract
-                        {
-                            Message = $"TextAnalyticsForHealth Warning: The submitted document was over {maxCharLength} elements. It has been truncated to fit this requirement."
-                        });
-                        document = docInfo.SubstringByTextElements(0, maxCharLength);
-                    }
-
-                    var options = new AnalyzeHealthcareEntitiesOptions { };
-                    List<string> batchInput = new List<string>()
-                    {
-                        document
-                    };
-
-                    // start analysis process
-                    var timer = System.Diagnostics.Stopwatch.StartNew();
-                    AnalyzeHealthcareEntitiesOperation healthOperation = await client.StartAnalyzeHealthcareEntitiesAsync(batchInput, language, options);
-                    var healthOperationTask = healthOperation.WaitForCompletionAsync().AsTask();
-
-                    if (await Task.WhenAny(healthOperationTask, timeoutTask) == healthOperationTask)
-                    {
-                        // Task Completed, now lets process the result.
-                        outRecord.Data["status"] = healthOperation.Status.ToString();
-                        if (healthOperation.Status != TextAnalyticsOperationStatus.Succeeded || !healthOperation.HasValue)
-                        {
-                            // The operation was not a success
-                            outRecord.Errors.Add(new WebApiErrorWarningContract
-                            {
-                                Message = "TextAnalyticsForHealth Error: Health Operation returned a non-succeeded status."
-                            });
-                        }
-                        else
-                        {
-                            // The operation was a success, so lets add the results to our output.
-                            await ExtractEntityData(healthOperation.Value, outRecord);
-                        }
-                    }
-                    else
-                    {
-                        // Timeout
-                        outRecord.Errors.Add(new WebApiErrorWarningContract
-                        {
-                            Message = "TextAnalyticsForHealth Error: The Text Analysis Operation took too long to complete."
-                        });
-                    }
-
-                    // Record how long this task took to complete.
-                    timer.Stop();
-                    var timeToComplete =  timer.Elapsed.TotalSeconds;
-                    log.LogInformation($"Time to complete request for document with ID {inRecord.RecordId}: {timeToComplete}");
-
-                    return outRecord;
-                });
-
+            var outputs = await Task.WhenAll(records.Select(record => ProcessRecordAsync(record, defaultLanguage, timeout.Token)));
+            var response = new WebApiSkillResponse();
+            response.Values.AddRange(outputs);
             return new OkObjectResult(response);
         }
 
-        private static async Task ExtractEntityData(AsyncPageable<AnalyzeHealthcareEntitiesResultCollection> pages, WebApiResponseRecord outRecord)
+        private async Task<WebApiResponseRecord> ProcessRecordAsync(WebApiRequestRecord input, string defaultLanguage, CancellationToken cancellationToken)
         {
-            // Based on our input, there should only be one page per pages, and one document per page, but to guarantuee success we collect
-            // all output into these two collections.
-            var entities = new List<Object>();
-            var relations = new List<Object>();
-            await foreach (AnalyzeHealthcareEntitiesResultCollection page in pages)
+            var output = new WebApiResponseRecord { RecordId = input.RecordId };
+            var text = input.Data?.GetValueOrDefault("text") as string;
+            if (string.IsNullOrWhiteSpace(text))
             {
-                foreach (AnalyzeHealthcareEntitiesResult document in page)
-                {
-                    if (!document.HasError)
-                    {
-                        entities.AddRange(document.Entities);
-                        relations.AddRange(document.EntityRelations);
-                    }
-                    else
-                    {
-                        outRecord.Errors.Add(new WebApiErrorWarningContract{
-                            Message = $"TextAnalyticsForHealth Error: {document.Error.ErrorCode}. Error Message: {document.Error.Message}"
-                        });
-                    }
-
-                    if (document.Warnings.Count > 0)
-                    {
-                        foreach (TextAnalyticsWarning w in document.Warnings)
-                        {
-                            outRecord.Warnings.Add(new WebApiErrorWarningContract
-                            {
-                                Message = $"TextAnalyticsForHealth Warning: {w.WarningCode}. Error Message: {w.Message}"
-                            });
-                        }
-                    }
-                }
+                output.Errors.Add(new WebApiErrorWarningContract { Message = "Input 'text' is required." });
+                return output;
             }
-            outRecord.Data[$"entities"] = entities;
-            outRecord.Data[$"relations"] = relations;
+            var language = input.Data?.GetValueOrDefault("languageCode") as string;
+            if (string.IsNullOrWhiteSpace(language))
+            {
+                language = defaultLanguage;
+            }
+
+            var textInfo = new StringInfo(text);
+            if (textInfo.LengthInTextElements > MaxTextElements)
+            {
+                output.Warnings.Add(new WebApiErrorWarningContract
+                {
+                    Message = $"The text was longer than {MaxTextElements} text elements and was truncated."
+                });
+                text = textInfo.SubstringByTextElements(0, MaxTextElements);
+            }
+
+            try
+            {
+                var analysis = await analyzer.AnalyzeAsync(text, language, cancellationToken);
+                output.Data["status"] = analysis.Status;
+                output.Data["entities"] = analysis.Entities;
+                output.Data["relations"] = analysis.Relations;
+                output.Errors.AddRange(analysis.Errors.Select(message => new WebApiErrorWarningContract { Message = message }));
+                output.Warnings.AddRange(analysis.Warnings.Select(message => new WebApiErrorWarningContract { Message = message }));
+            }
+            catch (OperationCanceledException)
+            {
+                output.Errors.Add(new WebApiErrorWarningContract { Message = "The analysis didn't finish before the timeout." });
+            }
+            catch (InvalidOperationException error)
+            {
+                output.Errors.Add(new WebApiErrorWarningContract { Message = error.Message });
+            }
+            catch (RequestFailedException error)
+            {
+                logger.LogWarning("Text Analytics for health failed: status {Status}, error code {ErrorCode}.", error.Status, error.ErrorCode);
+                output.Errors.Add(new WebApiErrorWarningContract
+                {
+                    Message = $"Text Analytics for health failed (status {error.Status}, error code {error.ErrorCode}). Check the endpoint and the identity's role assignment."
+                });
+            }
+            catch (AuthenticationFailedException)
+            {
+                logger.LogWarning("Could not authenticate to the Language resource.");
+                output.Errors.Add(new WebApiErrorWarningContract { Message = "Could not authenticate to the Language resource." });
+            }
+            catch (Exception error)
+            {
+                // Records are analyzed in parallel, so one unexpected failure mustn't fail the whole batch.
+                logger.LogError(error, "Unexpected error while analyzing record {RecordId}.", input.RecordId);
+                output.Errors.Add(new WebApiErrorWarningContract { Message = "Unexpected error while analyzing the text." });
+            }
+
+            return output;
         }
     }
 }

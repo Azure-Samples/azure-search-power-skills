@@ -5,40 +5,45 @@ languages:
 products:
 - azure
 - azure-cognitive-search
-name: Text Quality Watchdog Custom Skill for AI Search
-description: This custom skill calls a pretrained language model to determine the quality of text extracted from the document cracking process.
+- azure-functions
+name: Text quality watchdog sample skill for Foundry IQ (Azure AI Search)
+description: "This custom skill uses a pretrained language model to flag low-quality text extracted during document cracking."
+azureDeploy: https://raw.githubusercontent.com/Azure-Samples/azure-search-power-skills/main/Text/TextQualityWatchdog/azuredeploy.json
 ---
 
 # TextQualityWatchdog
 
-This custom skill calls a pretrained language model to determine the quality of text extracted from the document cracking process.
-Text that is well-formed will return a "text_quality_warning" value of 0.
-Corrupted/garbled text resulting from factors such as low scan quality or OCR errors will be caught, and will return a "text_quality_warning" value of 1.
-When included in an index, this value can be used to filter and examine documents that had low quality text extracted during document cracking.
+This custom skill uses a pretrained language model to check the quality of text that Foundry IQ (Azure AI Search) extracts during document cracking. Well-formed text returns a `text_quality_warning` value of `0`. Corrupted or garbled text, such as text from low-quality scans or OCR errors, returns `1`. Add the value to your index to filter and review documents with low-quality text.
+
+The model is a BERT classifier in ONNX format that runs inside the function app. The skill doesn't call any other service, so it doesn't need credentials or role assignments.
+
+> [!NOTE]
+> Earlier versions of this sample used the Azure Functions Python v1 programming model with anonymous access at `/api/Watchdog`. This version uses the Python v2 programming model and requires a function key at `/api/text-quality-watchdog`. Records with empty text now return a warning instead of a score, and invalid records return an error without failing the rest of the batch.
 
 ## Requirements
 
-This function has no additional requirements outside the common requirements described in [the root `README.md` file](../../README.md).
-
-## Optional Model Customization
-
-Please note that the provided "watchdog_model.onnx" classifier was trained on a dataset of 18,000 documents, 50% of which were synthetically generated to correct for class imbalance.
-Additionally, labels were generated using an "out-of-vocabulary" metric, which means that data that doesn't use common words often correlates with garbled text.
-
-If you wish to train a new model from a custom dataset, which may include labels assigned in a different way,
-please refer to this [sample notebook](./Watchdog/Model/TrainWatchdogModel.ipynb).
-To facilitate the dataset building process, we have additionally provided several utility functions in the [Util folder](./Watchdog/Util).
+- Python 3.13 and Azure Functions v4 (Python v2 programming model). For local runs, install [Azure Functions Core Tools](https://learn.microsoft.com/azure/azure-functions/functions-run-local).
+- The deployment package includes the 67-MB model in [Watchdog/Model](./Watchdog/Model). Each Python worker process loads the model on its first scoring request. Concurrent requests in that process wait for the same model to finish loading.
 
 ## Deployment
 
-To deploy this skill:
-1. Clone this repository.
-2. Optionally, use the training notebook to train a model on a custom dataset.
-3. Open the TextQualityWatchdog folder in VS Code and deploy the function, following [these instructions](https://docs.microsoft.com/en-us/azure/azure-functions/functions-develop-vs-code?tabs=python).
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure-Samples%2Fazure-search-power-skills%2Fmain%2FText%2FTextQualityWatchdog%2Fazuredeploy.json)
 
-## Sample Input:
+1. Optionally, train a model on your own dataset. See [Optional model customization](#optional-model-customization).
+2. Deploy the Flex Consumption infrastructure (Python 3.13). The template creates the function app and its host storage.
+3. Publish the code from this directory. Use the `functionAppName` deployment output. Flex Consumption installs `requirements.txt` with a remote build. The training notebook, training data, and [Util](./Watchdog/Util) scripts are excluded by `.funcignore`.
 
-When this skill is integrated into a skillset, the extracted text from each document will be provided by AI search.
+   ```bash
+   func azure functionapp publish <function-app-name>
+   ```
+
+4. Call `/api/text-quality-watchdog` with a function key and the sample request below.
+
+To run the tests locally, install `requirements.txt` in a virtual environment, and then run `python -m unittest discover -s tests -t .` from this directory.
+
+## Sample input
+
+When this skill is part of a skillset, Foundry IQ sends the extracted text of each document.
 
 ```json
 {
@@ -46,18 +51,20 @@ When this skill is integrated into a skillset, the extracted text from each docu
         {
             "recordId": "0",
             "data": {
-                "text": "This is where the extracted document text goes."
+                "text": "The quarterly report shows that revenue grew by ten percent compared to last year."
+            }
+        },
+        {
+            "recordId": "1",
+            "data": {
+                "text": "w w w. di xi -b al le np re ss en .d e tr us t i n ex pe rie nc e 8seiter_slk_28_11 gb"
             }
         }
     ]
 }
 ```
 
-## Sample Output:
-
-Text that is well-formed will return a "text_quality_warning" value of 0.
-
-Text that is corrupted/garbled text return a "text_quality_warning" value of 1.
+## Sample output
 
 ```json
 {
@@ -66,29 +73,39 @@ Text that is corrupted/garbled text return a "text_quality_warning" value of 1.
             "recordId": "0",
             "data": {
                 "text_quality_warning": 0
-            }
+            },
+            "errors": [],
+            "warnings": []
+        },
+        {
+            "recordId": "1",
+            "data": {
+                "text_quality_warning": 1
+            },
+            "errors": [],
+            "warnings": []
         }
     ]
 }
 ```
 
-## Sample Skillset Integration
+The model scores the first 128 tokens of each document after it normalizes punctuation, whitespace, and case.
 
-In order to use this skill in a AI search pipeline, you'll need to add a skill definition to your skillset.
-Details on how to configure this skill definition (including specific fields that need to be modified in the skillset, indexer, and index) can be found [here](https://docs.microsoft.com/en-us/azure/search/cognitive-search-defining-skillset).
-Here's a sample skill definition for this example (inputs and outputs should be updated to reflect your particular scenario and skillset environment):
+## Sample skillset integration
+
+Add a custom Web API skill to your Foundry IQ skillset. Inputs and outputs should reflect your enrichment tree.
 
 ```json
 {
     "@odata.type": "#Microsoft.Skills.Custom.WebApiSkill",
     "name": "watchdog",
-    "description": "Determines quality of text extracted from unstructured documents.",
+    "description": "Determines the quality of text extracted from unstructured documents.",
     "context": "/document",
-    "uri": "[AzureFunctionEndpointUrl]/api/TextQualityWatchdog?code=[AzureFunctionDefaultHostKey]",
+    "uri": "[AzureFunctionEndpointUrl]/api/text-quality-watchdog",
+    "httpHeaders": { "x-functions-key": "[FunctionKey]" },
     "httpMethod": "POST",
     "timeout": "PT1M",
-    "batchSize": 1,
-    "degreeOfParallelism": null,
+    "batchSize": 10,
     "inputs": [
         {
             "name": "text",
@@ -100,7 +117,14 @@ Here's a sample skill definition for this example (inputs and outputs should be 
             "name": "text_quality_warning",
             "targetName": "text_quality_warning"
         }
-    ],
-    "httpHeaders": {}
+    ]
 }
 ```
+
+Map the output to an `Edm.Int32` index field with an output field mapping such as `{ "sourceFieldName": "/document/text_quality_warning", "targetFieldName": "text_quality_warning" }`.
+
+## Optional model customization
+
+The provided `watchdog_model.onnx` classifier was trained on 18,000 documents, half of which were synthetically generated to correct for class imbalance. The labels came from an out-of-vocabulary metric, so text that doesn't use common words often correlates with garbled text.
+
+To train a model on your own dataset, which might use different labels, see the [sample notebook](./Watchdog/Model/TrainWatchdogModel.ipynb). The [Util folder](./Watchdog/Util) has scripts that help you build the dataset. These scripts need extra packages, such as `pandas`, that the function doesn't install.

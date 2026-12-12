@@ -1,5 +1,12 @@
 .git*
 .vscode
-local.settings.json
-test
 .venv
+__pycache__
+local.settings.json
+local.settings.json.example
+tests
+api-test.http
+# Training assets aren't needed at run time.
+Watchdog/Util
+Watchdog/Model/train_data_sample.tsv
+Watchdog/Model/TrainWatchdogModel.ipynb

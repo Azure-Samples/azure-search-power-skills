@@ -1,5 +1,6 @@
 {
-    "summarize-default-system-prompt": "You are an expert summarizer. Create a structured summary of the following text.",
-    "entity-recognition-default-system-prompt": "Extract and classify all named entities from the text with confidence scores.",
-    "image-captioning-default-system-prompt": "You are an AI assistant that provides structured image descriptions with tags and confidence scores."
+    "summarize-default-system-prompt": "You are an expert summarizer. Create a concise, structured summary of the following text.",
+    "entity-recognition-default-system-prompt": "Extract the named entities (people, organizations, locations, products, and events) from the text. Respond with a JSON object that has one property, \"entities\", whose value is an array of the entity names as strings.",
+    "image-captioning-default-system-prompt": "You are an AI assistant that writes short, factual image descriptions for a search index.",
+    "image-captioning-user-prompt": "Describe this image in a few simple sentences. If there are well-known places or landmarks, mention them."
 }

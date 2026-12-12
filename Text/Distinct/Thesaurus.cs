@@ -12,7 +12,8 @@ namespace AzureCognitiveSearch.PowerSkills.Text.Distinct
     {
         public Thesaurus(string executingDirectoryPath)
             : this(JsonConvert.DeserializeObject<IEnumerable<IEnumerable<string>>>(
-                File.ReadAllText($"{executingDirectoryPath}\\thesaurus.json")))
+                File.ReadAllText(Path.Combine(executingDirectoryPath, "thesaurus.json")))
+                ?? throw new InvalidDataException("thesaurus.json must contain an array of synonym lists."))
         { }
 
         public Thesaurus(IEnumerable<IEnumerable<string>> dataset)
@@ -25,7 +26,7 @@ namespace AzureCognitiveSearch.PowerSkills.Text.Distinct
                 foreach (string form in lemma)
                 {
                     string normalizedForm = Normalize(form);
-                    if (Synonyms.TryGetValue(normalizedForm, out string existingCanonicalForm))
+                    if (Synonyms.TryGetValue(normalizedForm, out var existingCanonicalForm))
                     {
                         throw new InvalidDataException(
                             $"Thesaurus parsing error: the form '{form}' of the lemma '{canonicalForm}' looks the same, once normalized, as one of the forms of '{existingCanonicalForm}'. Please disambiguate or merge lemmas.");
@@ -43,7 +44,7 @@ namespace AzureCognitiveSearch.PowerSkills.Text.Distinct
             foreach (string word in words)
             {
                 string normalized = Normalize(word);
-                string canonical = Synonyms.TryGetValue(normalized, out string canonicalFromThesaurus) ?
+                string canonical = Synonyms.TryGetValue(normalized, out var canonicalFromThesaurus) ?
                     canonicalFromThesaurus :
                     normalized;
                 if (!normalizedToWord.ContainsKey(canonical))

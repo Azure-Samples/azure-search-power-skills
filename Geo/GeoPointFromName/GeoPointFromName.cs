@@ -1,61 +1,90 @@
-// Copyright (c) Microsoft. All rights reserved.  
-// Licensed under the MIT License. See LICENSE file in the project root for full license information.  
+// Copyright (c) Microsoft. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading.Tasks;
+using System.Text.Json;
+using Azure.Identity;
 using AzureCognitiveSearch.PowerSkills.Common;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Azure.WebJobs;
-using Microsoft.Azure.WebJobs.Extensions.Http;
+using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Logging;
 
 namespace AzureCognitiveSearch.PowerSkills.Geo.GeoPointFromName
 {
-    public static class GeoPointFromName
+    public class GeoPointFromName(AzureMapsGeocoder geocoder, ILogger<GeoPointFromName> logger)
     {
-        private static readonly string azureMapsUri = "http://dev.virtualearth.net/REST/v1/Locations";
-        private static readonly string azureMapsKeySetting = "AZUREMAPS_APP_KEY";
+        private const string SkillName = "geo-point-from-name";
 
-        [FunctionName("geo-point-from-name")]
-        public static async Task<IActionResult> RunGeoPointFromName(
-            [HttpTrigger(AuthorizationLevel.Function, "post", Route = null)] HttpRequest req,
-            ILogger log,
-            ExecutionContext executionContext)
+        [Function(SkillName)]
+        public async Task<IActionResult> RunGeoPointFromName(
+            [HttpTrigger(AuthorizationLevel.Function, "post")] HttpRequest req)
         {
-            log.LogInformation("Geo Point From Name Custom skill: C# HTTP trigger function processed a request.");
-
-            string skillName = executionContext.FunctionName;
-            IEnumerable<WebApiRequestRecord> requestRecords = WebApiSkillHelpers.GetRequestRecords(req);
-            if (requestRecords == null)
+            IEnumerable<WebApiRequestRecord>? records;
+            try
             {
-                return new BadRequestObjectResult($"{skillName} - Invalid request record array.");
+                records = await WebApiSkillHelpers.GetRequestRecordsAsync(req);
+            }
+            catch (Newtonsoft.Json.JsonException)
+            {
+                records = null;
+            }
+            if (records == null || records.Any(record => record == null))
+            {
+                logger.LogWarning("Invalid request record array.");
+                return new BadRequestObjectResult($"{SkillName} - Invalid request record array.");
             }
 
-            string azureMapsKey = Environment.GetEnvironmentVariable(azureMapsKeySetting, EnvironmentVariableTarget.Process) ?? "";
+            var response = await WebApiSkillHelpers.ProcessRequestRecordsAsync(SkillName, records, async (input, output) =>
+            {
+                var address = input.Data?.GetValueOrDefault("address") as string;
+                if (string.IsNullOrWhiteSpace(address))
+                {
+                    output.Errors.Add(new WebApiErrorWarningContract { Message = "Input 'address' is required." });
+                    return output;
+                }
 
-            WebApiSkillResponse response = await WebApiSkillHelpers.ProcessRequestRecordsAsync(skillName, requestRecords,
-                async (inRecord, outRecord) => {
-                    var address = inRecord.Data["address"] as string;
-                    string uri = azureMapsUri
-                        + "?q=" + Uri.EscapeDataString(address)
-                        + "&key=" + Uri.EscapeDataString(azureMapsKey);
-
-                    IEnumerable<Geography> geographies =
-                        await WebApiSkillHelpers.FetchAsync<Geography>(uri, "resourceSets..resources..point");
-
-                    if (geographies.FirstOrDefault() is Geography mainGeoPoint)
+                try
+                {
+                    var results = await geocoder.GeocodeAsync(address, req.HttpContext.RequestAborted);
+                    if (results.Count > 0)
                     {
-                        outRecord.Data["mainGeoPoint"] = new {
-                            Type = "Point",
-                            Coordinates = new double[] { mainGeoPoint.Coordinates[0], mainGeoPoint.Coordinates[1] }
+                        output.Data["mainGeoPoint"] = new Dictionary<string, object>
+                        {
+                            ["type"] = "Point",
+                            ["coordinates"] = results[0].Coordinates
                         };
                     }
-                    outRecord.Data["results"] = geographies;
-                    return outRecord;
-                });
+                    else
+                    {
+                        output.Warnings.Add(new WebApiErrorWarningContract { Message = "Azure Maps didn't find a location for this address." });
+                    }
+                    output.Data["results"] = results;
+                }
+                catch (InvalidOperationException error)
+                {
+                    output.Errors.Add(new WebApiErrorWarningContract { Message = error.Message });
+                }
+                catch (HttpRequestException error)
+                {
+                    logger.LogWarning("Azure Maps geocoding failed with status {Status}.", (int?)error.StatusCode);
+                    output.Errors.Add(new WebApiErrorWarningContract
+                    {
+                        Message = $"Azure Maps geocoding failed (status {(int?)error.StatusCode}). Check the account client ID and the identity's role assignment."
+                    });
+                }
+                catch (AuthenticationFailedException)
+                {
+                    logger.LogWarning("Could not authenticate to Azure Maps.");
+                    output.Errors.Add(new WebApiErrorWarningContract { Message = "Could not authenticate to Azure Maps." });
+                }
+                catch (JsonException)
+                {
+                    logger.LogWarning("Azure Maps returned a response that isn't valid JSON.");
+                    output.Errors.Add(new WebApiErrorWarningContract { Message = "Azure Maps returned an invalid response." });
+                }
+
+                return output;
+            });
 
             return new OkObjectResult(response);
         }

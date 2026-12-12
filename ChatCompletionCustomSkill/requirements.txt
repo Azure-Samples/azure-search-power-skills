@@ -1,7 +1,4 @@
-# DO NOT include azure-functions-worker in this file
-# The Python Worker is managed by Azure Functions platform
-# Manually managing azure-functions-worker may cause unexpected issues
-
-azure-functions
-azure-ai-inference
-aiohttp
+# Don't include azure-functions-worker; the Azure Functions platform manages the Python worker.
+azure-functions>=1.21.0
+azure-identity~=1.27
+openai>=3.63,<4

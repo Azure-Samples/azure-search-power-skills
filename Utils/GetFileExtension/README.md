@@ -5,23 +5,32 @@ languages:
 products:
 - azure-cognitive-search
 - azure-functions
-name: Get File Extension sample skill for AI search
+name: Get File Extension sample skill for Foundry IQ (Azure AI Search)
 description: This custom skill returns the document's extension and file name without extension.
 azureDeploy: https://raw.githubusercontent.com/Azure-Samples/azure-search-power-skills/main/Utils/GetFileExtension/azuredeploy.json
 ---
 
 # GetFileExtension
 
-This custom skill returns the document's file extension and the file name without extension to be indexed accordingly.
-
-[![Deploy to Azure](https://azuredeploy.net/deploybutton.svg)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure-Samples%2Fazure-search-power-skills%2Fmain%2FUtils%2FGetFileExtension%2Fazuredeploy.json)
-
+This custom skill returns the document's file extension and the file name without the extension for indexing in Foundry IQ (Azure AI Search).
 
 ## Requirements
 
-These skills have no additional requirements than the ones described in [the root `README.md` file](../../README.md).
+This skill uses .NET 10 on the Azure Functions v4 isolated worker. See the [Hello World requirements](../../Template/HelloWorld/README.md#requirements) for tooling and local setup.
 
-## Sample Input:
+## Deployment
+
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure-Samples%2Fazure-search-power-skills%2Fmain%2FUtils%2FGetFileExtension%2Fazuredeploy.json)
+
+The button creates a Flex Consumption function app with managed identity for host storage and Functions host telemetry. Use the `functionAppName` deployment output to publish the code from this directory:
+
+```bash
+func azure functionapp publish <function-app-name>
+```
+
+In Azure, `/api/get-file-extension` now requires a function key. Update callers that previously used anonymous access.
+
+## Sample input
 
 ```json
 {
@@ -30,21 +39,21 @@ These skills have no additional requirements than the ones described in [the roo
             "recordId": "1",
             "data":
             {
-                "documentName":  "2020_quarterly_earnings.docx",
+                "documentName": "2020_quarterly_earnings.docx"
             }
         },
         {
             "recordId": "foo1",
             "data":
             {
-                "documentName":  "IMPORTANT_COMPANY_ANNOUNCEMENT.eml",
+                "documentName": "IMPORTANT_COMPANY_ANNOUNCEMENT.eml"
             }
         }
     ]
 }
 ```
 
-## Sample Output:
+## Sample output
 
 ```json
 {
@@ -52,7 +61,7 @@ These skills have no additional requirements than the ones described in [the roo
         {
             "recordId": "1",
             "data": {
-                "extensions" : ".docx",
+                "extension" : ".docx",
                 "fileName" : "2020_quarterly_earnings"
             },
             "errors": [],
@@ -61,7 +70,7 @@ These skills have no additional requirements than the ones described in [the roo
         {
             "recordId": "foo1",
             "data": {
-                "extensions" : ".eml",
+                "extension" : ".eml",
                 "fileName" : "IMPORTANT_COMPANY_ANNOUNCEMENT"
             },
             "errors": [],
@@ -71,22 +80,22 @@ These skills have no additional requirements than the ones described in [the roo
 }
 ```
 
-## Sample Skillset Integration
+## Sample skillset integration
 
-In order to use this skill in a AI search pipeline, you'll need to add a skill definition to your skillset.
-Here's a sample skill definition for this example (inputs and outputs should be updated to reflect your particular scenario and skillset environment):
+Add a custom Web API skill to your Foundry IQ skillset. Adjust the input and output paths to match your data.
 
 ```json
 {
     "@odata.type": "#Microsoft.Skills.Custom.WebApiSkill",
     "description": "Our Custom Get File Extension custom skill",
     "context": "/document",
-    "uri": "[AzureFunctionEndpointUrl]/api/get-file-extension?code=[AzureFunctionDefaultHostKey]",
+    "uri": "[AzureFunctionEndpointUrl]/api/get-file-extension",
+    "httpHeaders": { "x-functions-key": "[FunctionKey]" },
     "batchSize": 1,
     "inputs": [
         {
             "name": "documentName",
-            "source": "/document/metadata_storage_name/"
+            "source": "/document/metadata_storage_name"
         }
     ],
     "outputs": [

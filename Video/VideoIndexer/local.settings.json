@@ -1,7 +1,12 @@
 {
-  "IsEncrypted": false,
-  "Values": {
-    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
-    "FUNCTIONS_WORKER_RUNTIME": "dotnet"
-  }
+    "IsEncrypted": false,
+    "Values": {
+        "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+        "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
+        "VIDEO_INDEXER_RESOURCE_ID": "",
+        "VIDEO_CONTAINER_URL": "",
+        "INSIGHTS_CONTAINER_URL": "",
+        "VIDEO_INDEXER_CALLBACK_STATE_CONTAINER_URL": "",
+        "VIDEO_INDEXER_CALLBACK_URL": ""
+    }
 }

@@ -1,58 +1,54 @@
 // Copyright (c) Microsoft. All rights reserved.  
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.  
 
-using System.Threading.Tasks;
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.Azure.WebJobs;
-using Microsoft.Azure.WebJobs.Extensions.Http;
-using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
-using System.Collections.Generic;
 using AzureCognitiveSearch.PowerSkills.Common;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Azure.Functions.Worker;
+using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using System;
 
 namespace AzureCognitiveSearch.PowerSkills.Text.Distinct
 {
-    public static class Distinct
+    public class Distinct(Thesaurus thesaurus, ILogger<Distinct> logger)
     {
-        [FunctionName("distinct")]
-        public static async Task<IActionResult> RunDistinct(
-            [HttpTrigger(AuthorizationLevel.Function, "post", Route = null)] HttpRequest req,
-            ILogger log,
-            ExecutionContext executionContext)
+        private const string SkillName = "distinct";
+
+        [Function(SkillName)]
+        public async Task<IActionResult> RunDistinct(
+            [HttpTrigger(AuthorizationLevel.Function, "post")] HttpRequest req)
         {
-            log.LogInformation("Distinct Custom Skill: C# HTTP trigger function processed a request.");
-
-            string skillName = executionContext.FunctionName;
-            IEnumerable<WebApiRequestRecord> requestRecords = WebApiSkillHelpers.GetRequestRecords(req);
-            if (requestRecords == null)
-            {
-                return new BadRequestObjectResult($"{skillName} - Invalid request record array.");
-            }
-
-            Thesaurus thesaurus = null;
+            IEnumerable<WebApiRequestRecord>? records;
             try
             {
-                thesaurus = new Thesaurus(executionContext.FunctionAppDirectory);
+                records = await WebApiSkillHelpers.GetRequestRecordsAsync(req);
             }
-            catch(Exception e)
+            catch (JsonException)
             {
-                throw new Exception("Failed to read and parse thesaurus.json.", e);
+                records = null;
             }
-            WebApiSkillResponse response = WebApiSkillHelpers.ProcessRequestRecords(skillName, requestRecords,
-                (inRecord, outRecord) =>
+            if (records == null || records.Any(record => record == null))
+            {
+                logger.LogWarning("Invalid request record array.");
+                return new BadRequestObjectResult($"{SkillName} - Invalid request record array.");
+            }
+
+            var response = WebApiSkillHelpers.ProcessRequestRecords(SkillName, records, (input, output) =>
+            {
+                if (input.Data?.TryGetValue("words", out var value) != true
+                    || value is not JArray words || words.Any(word => word.Type != JTokenType.String))
                 {
-                    JArray wordsParameter = inRecord.Data.TryGetValue("words", out object wordsParameterObject) ?
-                        wordsParameterObject as JArray : null;
-                    if (wordsParameter is null)
+                    output.Errors.Add(new WebApiErrorWarningContract
                     {
-                        throw new ArgumentException("Input data is missing a `words` array of words to de-duplicate.", "words");
-                    }
-                    var words = wordsParameter.Values<string>();
-                    outRecord.Data["distinct"] = thesaurus.Dedupe(words);
-                    return outRecord;
-                });
+                        Message = "Input data must contain a 'words' array of strings."
+                    });
+                    return output;
+                }
+
+                output.Data["distinct"] = thesaurus.Dedupe(words.Select(word => (string)word!));
+                return output;
+            });
 
             return new OkObjectResult(response);
         }
